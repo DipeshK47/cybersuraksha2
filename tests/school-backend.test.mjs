@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { hashPassword } from '../app/lib/password.ts';
+import { SAMPLE_STUDENTS, SAMPLE_TEACHERS } from '../app/lib/sample-school.ts';
 
 // Exercise real handlers, migrations and D1 transactions in an isolated Worker.
 // No fixture endpoint ships with the app, and no persistent database is opened.
@@ -69,11 +70,14 @@ test('school isolation, assignments, grading, marks and curriculum enforcement',
   assert.equal((await request('/api/admin/school',limited)).status,403);
  });
  await t.test('Sample school demo: all four accounts sign in and each teacher sees only their own student',async()=>{
-  const udyan=await login('teacher',{email:'udyan@sample.example',password:'Udyan@123'});
-  const nilesh=await login('teacher',{email:'nilesh@sample.example',password:'Nilesh@123'});
-  await login('student',{school:'sample',className:'8A',rollNo:'1',password:'Anshi@123'});
-  await login('student',{school:'sample',className:'6A',rollNo:'1',password:'Maahi@123'});
-  assert.equal((await request('/api/auth/student',null,'POST',{school:'sample',className:'6A',rollNo:'1',password:'Anshi@123'})).status,401);
+  // Credentials come from app/lib/sample-school.ts, the single place the public demo logins live.
+  const [udyanAccount,nileshAccount]=SAMPLE_TEACHERS, [anshiAccount,maahiAccount]=SAMPLE_STUDENTS;
+  const signIn=account=>login('teacher',{email:account.email,password:account.password});
+  const studentSignIn=account=>({school:'sample',className:account.className,rollNo:account.rollNo,password:account.password});
+  const udyan=await signIn(udyanAccount), nilesh=await signIn(nileshAccount);
+  await login('student',studentSignIn(anshiAccount));
+  await login('student',studentSignIn(maahiAccount));
+  assert.equal((await request('/api/auth/student',null,'POST',{...studentSignIn(maahiAccount),password:anshiAccount.password})).status,401);
   const u=await json('/api/lms/assignments',udyan), n=await json('/api/lms/assignments',nilesh);
   assert.deepEqual(u.students.map(s=>s.name),['Anshi']);
   assert.deepEqual(u.classes.map(c=>c.name),['8A']);
