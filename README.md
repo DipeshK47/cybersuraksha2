@@ -128,6 +128,18 @@ terminal to stop the server.
 - Roll number: `20`
 - Password: `DPS20SAFE`
 
+### Sample school (Udyan, Nilesh, Anshi, Maahi)
+
+| Who | Page | Login | Password | Class |
+|-----|------|-------|----------|-------|
+| Udyan (teacher of Anshi) | `/teacher-login` | `udyan@sample.example` | `Udyan@123` | 8A |
+| Nilesh (teacher of Maahi) | `/teacher-login` | `nilesh@sample.example` | `Nilesh@123` | 6A |
+| Anshi (student) | `/student-login` | School Sample, class `8A`, roll `1` | `Anshi@123` | 8A |
+| Maahi (student) | `/student-login` | School Sample, class `6A`, roll `1` | `Maahi@123` | 6A |
+
+These are always created in development. On the live site they appear only when
+`CYBERSURAKSHA_SAMPLE_SCHOOL=1` is set (see [DEPLOYMENT.md](DEPLOYMENT.md)).
+
 These are local demo credentials. They are not production accounts, and they
 are **only seeded in development** — see "Demo data vs real data" below.
 
