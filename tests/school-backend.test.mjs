@@ -61,11 +61,25 @@ test('school isolation, assignments, grading, marks and curriculum enforcement',
  const otherStudent = await login('student',{school:'second-school',className:'7A',rollNo:'20',password:'SchoolTest@123'});
  const limited = await login('teacher',{email:'limited@school.test',password:'SchoolTest@123'});
  await t.test('matching class/roll numbers across schools work and school lists are real',async()=>{
-  assert.equal((await json('/api/schools')).schools.length,2);
+  // The dev demo school, the Sample demo school (db/academy.ts) and the second school above.
+  assert.deepEqual((await json('/api/schools')).schools.map(s=>s.slug).sort(),['dps-rkp','sample','second-school']);
   const second=await json('/api/lms/assignments',other);
   assert.deepEqual(second.students.map(s=>s.id),[200]);
   assert.equal((await request(`/api/lms/students/${learner.id}`,other)).status,404);
   assert.equal((await request('/api/admin/school',limited)).status,403);
+ });
+ await t.test('Sample school demo: all four accounts sign in and each teacher sees only their own student',async()=>{
+  const udyan=await login('teacher',{email:'udyan@sample.example',password:'Udyan@123'});
+  const nilesh=await login('teacher',{email:'nilesh@sample.example',password:'Nilesh@123'});
+  await login('student',{school:'sample',className:'8A',rollNo:'1',password:'Anshi@123'});
+  await login('student',{school:'sample',className:'6A',rollNo:'1',password:'Maahi@123'});
+  assert.equal((await request('/api/auth/student',null,'POST',{school:'sample',className:'6A',rollNo:'1',password:'Anshi@123'})).status,401);
+  const u=await json('/api/lms/assignments',udyan), n=await json('/api/lms/assignments',nilesh);
+  assert.deepEqual(u.students.map(s=>s.name),['Anshi']);
+  assert.deepEqual(u.classes.map(c=>c.name),['8A']);
+  assert.deepEqual(n.students.map(s=>s.name),['Maahi']);
+  assert.deepEqual(n.classes.map(c=>c.name),['6A']);
+  assert.equal((await request('/api/admin/school',udyan)).status,403);
  });
  const q1={id:randomUUID(),prompt:'Which message is safe?',topic:'Phishing',type:'choice',options:['Ask an adult','Share a password'],correctAnswer:'Ask an adult',marks:2};
  const q2={id:randomUUID(),prompt:'Explain how you would verify a caller.',topic:'Phishing',type:'text',options:[],marks:3};

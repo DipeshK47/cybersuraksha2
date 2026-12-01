@@ -4,6 +4,7 @@ import { ensureMigrated } from "./migrate";
 import { classes, runs, schools, students, teacherClasses, teachers } from "./schema";
 import { hashPassword } from "../app/lib/password";
 import { DEMO_TEACHER_PASSWORD_HASH, UNUSABLE_STUDENT_HASH } from "../app/lib/demo-account";
+import { SAMPLE_SCHOOL, SAMPLE_STUDENTS, SAMPLE_TEACHERS } from "../app/lib/sample-school";
 
 /**
  * Database bootstrap for an empty database. Two mutually exclusive paths:
@@ -136,12 +137,89 @@ export function ensureAcademySeeded(): Promise<void> {
 
 async function seedAcademy(): Promise<void> {
   await ensureMigrated();
+  await seedMainAccounts();
+  // The "Sample" school demo accounts (Udyan, Nilesh, Anshi, Maahi): opt-in in production.
+  // Seeded last so it never takes the row ids the main seed has always had.
+  if (sampleSchoolEnabled()) await seedSampleSchool();
+}
 
+async function seedMainAccounts(): Promise<void> {
   const realAdmin = realAdminFromEnv();
   if (realAdmin) await seedRealAdmin(realAdmin);
   else if (demoSeedAllowed()) return seedDemoAcademy(false);
   // The opt-in production demo login; it never creates a demo admin.
   if (demoTeacherEnabled()) await seedDemoAcademy(true);
+}
+
+function sampleSchoolEnabled(): boolean {
+  return process.env.CYBERSURAKSHA_SAMPLE_SCHOOL === "1" || demoSeedAllowed();
+}
+
+/**
+ * Seed the "Sample" school: two plain teachers, each assigned to one class, and one
+ * student in each class with a working login. Idempotent: existing rows are left as
+ * they are (so a password changed later is never reset).
+ */
+async function seedSampleSchool(): Promise<void> {
+  const db = getDb();
+
+  let [school] = await db.select().from(schools).where(eq(schools.slug, SAMPLE_SCHOOL.slug)).limit(1);
+  if (!school) [school] = await db.insert(schools).values(SAMPLE_SCHOOL).returning();
+
+  const classNames = Array.from(new Set(SAMPLE_STUDENTS.map((s) => s.className)));
+  const existingClasses = await db
+    .select({ id: classes.id, name: classes.name })
+    .from(classes)
+    .where(eq(classes.schoolId, school.id));
+  const classByName = new Map(existingClasses.map((row) => [row.name, row.id]));
+  const missingClasses = classNames.filter((name) => !classByName.has(name));
+  if (missingClasses.length) {
+    const inserted = await db
+      .insert(classes)
+      .values(missingClasses.map((name) => ({
+        schoolId: school.id,
+        grade: Number.parseInt(name, 10),
+        section: name.replace(/^\d+/, ""),
+        name,
+      })))
+      .returning({ id: classes.id, name: classes.name });
+    for (const row of inserted) classByName.set(row.name, row.id);
+  }
+
+  for (const account of SAMPLE_TEACHERS) {
+    let [row] = await db
+      .select({ id: teachers.id, schoolId: teachers.schoolId })
+      .from(teachers)
+      .where(eq(teachers.email, account.email))
+      .limit(1);
+    if (!row) {
+      [row] = await db.insert(teachers).values({
+        schoolId: school.id,
+        name: account.name,
+        email: account.email,
+        passwordHash: account.passwordHash,
+        role: "teacher",
+        status: "active",
+        emailVerifiedAt: new Date().toISOString(),
+      }).returning({ id: teachers.id, schoolId: teachers.schoolId });
+    }
+    // Never attach classes to an account that belongs to another school.
+    if (row.schoolId !== school.id) continue;
+    await db.insert(teacherClasses)
+      .values(account.classNames.map((name) => ({ teacherId: row.id, classId: classByName.get(name)! })))
+      .onConflictDoNothing();
+  }
+
+  await db.insert(students)
+    .values(SAMPLE_STUDENTS.map((student) => ({
+      schoolId: school.id,
+      classId: classByName.get(student.className) ?? null,
+      className: student.className,
+      rollNo: student.rollNo,
+      name: student.name,
+      passwordHash: student.passwordHash,
+    })))
+    .onConflictDoNothing();
 }
 
 /**
