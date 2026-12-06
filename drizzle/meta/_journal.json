@@ -71,6 +71,13 @@
       "when": 1796592417766,
       "tag": "0009_school_delivery_status",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796593104829,
+      "tag": "0010_demo_schools",
+      "breakpoints": true
     }
   ]
 }

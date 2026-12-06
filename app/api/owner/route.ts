@@ -9,20 +9,23 @@ import { defaultSchoolGrades } from "../../lib/content-policy";
 import { csvText } from "../../lib/csv";
 import { ownerIdentity, ownerRequestAllowed } from "../../lib/owner-auth";
 import { auditOwner, grant, id, ownerCatalog, ownerCustomer, ownerOverview, ownerSchool, profile, schoolGrant, storeGrant } from "../../lib/owner-data";
+import { hashSchoolAccountPassword } from "../../lib/password";
 import { AccountActivationError, createSchoolStudents, createSchoolTeacher, isSchoolAccountDeliveryLocked, reissueSchoolAccountEmail } from "../../lib/school-account-activation";
 import { randomToken, sha256Hex } from "../../lib/tokens";
-import { createClassSchema, createStudentsSchema, parseJson, rejectCrossSiteJson } from "../../lib/validation";
+import { createClassSchema, createStudentsSchema, parseJson, rejectCrossSiteJson, schoolAccountPasswordSchema } from "../../lib/validation";
 
 const email = z.email().max(254).transform(value => value.toLowerCase());
 const accountStatus = z.enum(["active", "suspended"]);
+const staffIdentity = { schoolId: id, name: z.string().trim().min(2).max(120), email, role: z.enum(["teacher", "school_admin"]) };
 const operation = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("school.create"), profile, requestId: id.optional() }),
+  z.object({ action: z.literal("school.create"), profile, demo: z.boolean().default(false), requestId: id.optional() }),
   z.object({ action: z.literal("school.delete"), schoolId: id, confirmedName: z.string().min(2).max(160) }),
   z.object({ action: z.literal("school.update"), schoolId: id, revision: z.number().int().nonnegative(), profile, configuration: schoolGrant }),
   z.object({ action: z.literal("request.review"), requestId: id, status: z.enum(["contacted", "approved", "declined"]), notes: z.string().trim().max(2000) }),
   z.object({ action: z.literal("class.create"), schoolId: id, classroom: createClassSchema }),
   z.object({ action: z.literal("class.delete"), schoolId: id, classId: id }),
-  z.object({ action: z.literal("teacher.invite"), schoolId: id, name: z.string().trim().min(2).max(120), email, role: z.enum(["teacher", "school_admin"]) }),
+  z.object({ action: z.literal("teacher.invite"), ...staffIdentity }),
+  z.object({ action: z.literal("teacher.demo.create"), ...staffIdentity, password: schoolAccountPasswordSchema }),
   z.object({ action: z.literal("teacher.reset"), schoolId: id, teacherId: id }),
   z.object({ action: z.literal("teacher.revokeInvite"), schoolId: id, inviteId: id }),
   z.object({ action: z.literal("teacher.status"), schoolId: id, teacherId: id, status: accountStatus }),
@@ -81,6 +84,7 @@ async function runOperation(owner: string, input: Operation, origin: string): Pr
   const db = getDb();
   if (input.action === "school.create") {
     if (input.requestId) {
+      if (input.demo) return problem("Create demo schools separately from school requests.", 400);
       const [linked] = await db.select({ id: schoolAccess.schoolId }).from(schoolAccess).where(eq(schoolAccess.requestId, input.requestId));
       if (linked) return Response.json({ id: linked.id });
       const [review] = await db.select().from(ownerRequestReview).where(eq(ownerRequestReview.requestId, input.requestId));
@@ -89,7 +93,7 @@ async function runOperation(owner: string, input: Operation, origin: string): Pr
     const { name, ...details } = input.profile;
     const code = `school-${crypto.randomUUID()}`;
     const created = await writeBatch([
-      db.insert(schools).values({ name, slug: code }).returning({ id: schools.id }),
+      db.insert(schools).values({ name, slug: code, isDemo: input.demo }).returning({ id: schools.id }),
       db.insert(schoolAccess).values({ schoolId: sql`(SELECT id FROM schools WHERE slug = ${code})`, requestId: input.requestId, ...details }),
       sql`INSERT INTO owner_audit (owner, action, school_id, target, metadata, created_at)
         SELECT ${owner}, 'school.create', id, slug, '{}', ${Date.now()} FROM schools WHERE slug = ${code}`,
@@ -119,7 +123,7 @@ async function runOperation(owner: string, input: Operation, origin: string): Pr
   if (input.action === "customer.update" || input.action === "customer.activate") return customerOperation(owner, input, origin);
   const schoolId = input.schoolId;
   if (input.action === "school.update") return updateSchool(owner, input);
-  const [school] = await db.select({ name: schools.name, slug: schools.slug, grant: schoolAccess }).from(schools)
+  const [school] = await db.select({ name: schools.name, slug: schools.slug, demo: schools.isDemo, grant: schoolAccess }).from(schools)
     .leftJoin(schoolAccess, eq(schools.id, schoolAccess.schoolId)).where(eq(schools.id, schoolId));
   if (!school) return problem("School not found.", 404);
   if (input.action === "school.delete") {
@@ -146,6 +150,24 @@ async function runOperation(owner: string, input: Operation, origin: string): Pr
     const teacher = await createSchoolTeacher({ schoolId, name: input.name, email: input.email, role: input.role });
     await auditOwner(owner, "teacher.create", schoolId, String(teacher.id), { role: input.role });
     return Response.json({ teacher, activation: "queued" }, { status: 201 });
+  }
+  if (input.action === "teacher.demo.create") {
+    if (!school.demo) return problem("Manual passwords are available for demo schools only.", 403);
+    if (school.grant?.status === "suspended") return problem("Restore this school before adding staff.", 409);
+
+    const { name, email, role, password } = input;
+    const passwordHash = await hashSchoolAccountPassword(password);
+    const [created] = await writeBatch([
+      sql`INSERT INTO teachers (school_id, name, email, role, status, password_hash)
+        SELECT id, ${name}, ${email}, ${role}, 'active', ${passwordHash} FROM schools WHERE id = ${schoolId} AND is_demo = 1
+        AND NOT EXISTS (SELECT 1 FROM school_access WHERE school_id = ${schoolId} AND status IN ('archived', 'suspended'))
+        RETURNING id`,
+      sql`INSERT INTO owner_audit (owner, action, school_id, target, metadata, created_at)
+        SELECT ${owner}, ${input.action}, ${schoolId}, CAST(last_insert_rowid() AS TEXT), ${JSON.stringify({ role })}, ${Date.now()}
+        WHERE changes() = 1`,
+    ]);
+    if (!created.results.length) return problem("The school changed. Refresh before adding staff.", 409);
+    return Response.json({ id: created.results[0].id }, { status: 201 });
   }
   if (input.action === "teacher.reset") {
     const result = await reissueSchoolAccountEmail(schoolId, { teacherId: input.teacherId });

@@ -173,7 +173,7 @@ async function seedSampleSchool(): Promise<void> {
   let [school] = await db.select().from(schools).where(eq(schools.slug, SAMPLE_SCHOOL.slug)).limit(1);
   if (!school) {
     if (await schoolWasDeleted(SAMPLE_SCHOOL.slug)) return;
-    [school] = await db.insert(schools).values(SAMPLE_SCHOOL).returning();
+    [school] = await db.insert(schools).values({ ...SAMPLE_SCHOOL, isDemo: true }).returning();
   }
 
   const classNames = Array.from(new Set(SAMPLE_STUDENTS.map((s) => s.className)));
@@ -298,7 +298,7 @@ async function seedDemoAcademy(safe: boolean): Promise<void> {
     .limit(1);
   if (!school) {
     if (await schoolWasDeleted(demoSchool.slug)) return;
-    [school] = await db.insert(schools).values(demoSchool).returning();
+    [school] = await db.insert(schools).values({ ...demoSchool, isDemo: true }).returning();
   }
 
   // 2. School-admin and plain teacher. A database seeded before the split has the

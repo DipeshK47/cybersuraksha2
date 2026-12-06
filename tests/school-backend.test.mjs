@@ -411,6 +411,7 @@ test('owner grants, capacity, lifecycle, and individual learner accounts', async
    const action = (body, status = 200) => expect('/api/owner', status, { method: 'POST', cookie: owner, body }).then(result => result.data);
    const verifyOwner = path => expect(path, 200, { cookie: owner }).then(result => result.data);
 
+   assert.equal((await verifyOwner('/api/owner?school=92')).demo, true);
    await action({ action: 'school.delete', schoolId: 92, confirmedName: 'Sample' });
    const publicSchools = await expect('/api/schools', 200);
    assert.ok(publicSchools.data.schools.every(school => school.slug !== 'sample'));
@@ -558,6 +559,40 @@ test('owner grants, capacity, lifecycle, and individual learner accounts', async
    await expect('/api/owner', 403, { cookie: individual });
    const restoredTeacher = session((await expect('/api/auth/teacher', 200, teacherLogin)).response);
    const assignmentToDelete = (await makeDraft(restoredTeacher)).data.assignment.id;
+   const demoProfile = { name: 'Demo prospect' };
+   const { id: demoSchoolId } = await action({ action: 'school.create', profile: demoProfile, demo: true }, 201);
+   assert.equal((await verifyOwner(`/api/owner?school=${demoSchoolId}`)).demo, true);
+   assert.equal((await verifyOwner(`/api/owner?school=${schoolId}`)).demo, false);
+   await action({ action: 'school.update', schoolId: demoSchoolId, revision: 0, profile: demoProfile,
+     configuration: { ...configuration, teacherLimit: 2 },
+   });
+   const demoAdmin = { action: 'teacher.demo.create', schoolId: demoSchoolId, name: 'Demo Principal',
+     email: 'demo-principal@example.test', role: 'school_admin', password: 'Demo-only test password 2026!' };
+   await expect('/api/owner', 403, { method: 'POST', cookie: restoredTeacher, body: demoAdmin });
+   await action({ ...demoAdmin, schoolId }, 403);
+   await action({ ...demoAdmin, password: 'short' }, 400);
+   const newAdmin = await action(demoAdmin, 201);
+   assert.deepEqual(Object.keys(newAdmin), ['id']);
+   await action(demoAdmin, 409);
+   const demoTeacher = { ...demoAdmin, name: 'Demo Teacher', email: 'demo-teacher@example.test',
+     role: 'teacher', password: 'Different demo password 2026!' };
+   await action(demoTeacher, 201);
+   await action({ ...demoTeacher, email: 'extra-demo@example.test' }, 409);
+   const demoLogin = async ({ email, password, role }) => {
+     const { data, response } = await expect('/api/auth/teacher', 200, { method: 'POST', body: { email, password } });
+     assert.equal(data.teacher.role, role);
+     return session(response);
+   };
+   const demoAdminCookie = await demoLogin(demoAdmin);
+   const demoTeacherCookie = await demoLogin(demoTeacher);
+   assert.equal((await expect('/api/admin/school', 200, { cookie: demoAdminCookie })).data.schoolName, demoProfile.name);
+   await expect('/api/admin/school', 403, { cookie: demoTeacherCookie });
+   assert.equal(await legacy.prepare('SELECT id FROM school_account_activations WHERE school_id = ?').bind(demoSchoolId).first(), null);
+   const demoSchool = await verifyOwner(`/api/owner?school=${demoSchoolId}`);
+   assert.ok(demoSchool.history.some(entry => entry.action === 'teacher.demo.create' && entry.target === String(newAdmin.id)));
+   assert.equal(JSON.stringify(demoSchool).includes(demoAdmin.password), false);
+   assert.equal(JSON.stringify(demoSchool).includes(demoTeacher.password), false);
+
    const removeSchool = { action: 'school.delete', schoolId, confirmedName: profile.name };
    await expect('/api/owner', 403, { method: 'POST', cookie: restoredTeacher, body: removeSchool });
    await action({ ...removeSchool, confirmedName: 'Existing School' }, 400);

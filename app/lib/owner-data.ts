@@ -133,7 +133,7 @@ export async function ownerSchool(schoolId: number) {
     moduleGrants: Object.fromEntries(settings.grades.map(grade => [grade, playableModules.filter(module => module.grades.includes(grade) && settings.subjects.includes(module.strand)).map(module => module.id)])),
   };
   return {
-    id: row.school.id, name: row.school.name,
+    id: row.school.id, name: row.school.name, demo: row.school.isDemo,
     profile: profile.parse({ name: row.school.name, ...row.access }),
     configuration: { grant: row.access ? readGrant(row.access) : fallback, studentLimit: row.access?.studentLimit ?? null,
       teacherLimit: row.access?.teacherLimit ?? null, sectionLimit: row.access?.sectionLimit ?? null, delegated: row.access?.delegated ?? true },

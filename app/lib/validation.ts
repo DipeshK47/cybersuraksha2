@@ -53,6 +53,8 @@ export function rejectCrossSiteJson(request: Request): Response | null {
 const email = z.string().trim().toLowerCase().email();
 const nonEmpty = z.string().min(1);
 
+export const schoolAccountPasswordSchema = z.string().min(15).max(128);
+
 export const teacherLoginSchema = z.object({
   email,
   password: z.string().min(1).max(200),

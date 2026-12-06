@@ -95,6 +95,7 @@ export function OwnerDashboard() {
       }
       await refresh();
       if (result.students) setNotice(`${result.students.length} students added${result.skipped ? ` · ${result.skipped} existing rows skipped` : ""}.`);
+      else if (input.action === "teacher.demo.create") setNotice("Demo staff account created.");
       else if (input.action === "teacher.invite") setNotice("Staff account created.");
       else setNotice(result.activation === "queued" ? "Password email requested." : "Changes saved.");
       return result;
@@ -235,13 +236,14 @@ function Status({ value }: { value: string }) {
 function CreateSchool({ submit, done, busy, initial }: { submit: Submit; done: (id: number) => void; busy: boolean; initial?: Overview["requests"][number]["request"] }) {
   return <form method="post" className={styles.formRow} onSubmit={async event => {
     event.preventDefault();
-    const name = new FormData(event.currentTarget).get("name");
+    const data = new FormData(event.currentTarget);
     const result = await submit({ action: "school.create", profile: {
-      name, contactName: initial?.contactName, contactEmail: initial?.contactEmail,
-    }, requestId: initial?.id });
+      name: data.get("name"), contactName: initial?.contactName, contactEmail: initial?.contactEmail,
+    }, demo: data.has("demo"), requestId: initial?.id });
     if (result?.id) done(result.id);
   }}>
     <label>School name<input name="name" required minLength={2} maxLength={160} defaultValue={initial?.schoolName} /></label>
+    {!initial && <label className={styles.check}><input type="checkbox" name="demo" />Demo school</label>}
     <button className={styles.primary} disabled={busy}>Create school</button>
   </form>;
 }
@@ -393,6 +395,7 @@ function CustomerDetail({ customer, catalog, busy, submit }: { customer: Custome
 
 function SchoolPeople({ school, busy, submit, onExport }: { school: School; busy: boolean; submit: Submit; onExport: () => void }) {
   const [query, setQuery] = useState("");
+  const [manualPassword, setManualPassword] = useState(false);
   const selected = school.learners.filter(person => match(query, person.name, person.rollNo, school.classrooms.find(room => room.id === person.classId)?.name ?? ""));
   const action = (name: string, input: Record<string, unknown> = {}) => submit({ action: name, schoolId: school.id, ...input });
   return <>
@@ -422,8 +425,19 @@ function SchoolPeople({ school, busy, submit, onExport }: { school: School; busy
       <h2>Teachers and school admins</h2>
       <form method="post" className={styles.formRow} onSubmit={async event => {
         event.preventDefault(); const form = event.currentTarget;
-        if (await action("teacher.invite", Object.fromEntries(new FormData(form)))) form.reset();
-      }}><label>Name<input name="name" required minLength={2} maxLength={120} /></label><label>Email<input type="email" name="email" required /></label><label>Role<select name="role"><option value="teacher">Teacher</option><option value="school_admin">School admin</option></select></label><button className={styles.primary} disabled={busy}>Add staff</button></form>
+        const kind = manualPassword ? "teacher.demo.create" : "teacher.invite";
+        if (await action(kind, Object.fromEntries(new FormData(form)))) {
+          form.reset();
+          setManualPassword(false);
+        }
+      }}>
+        <label>Name<input name="name" required minLength={2} maxLength={120} /></label>
+        <label>Email<input type="email" name="email" required /></label>
+        <label>Role<select name="role"><option value="teacher">Teacher</option><option value="school_admin">School admin</option></select></label>
+        {school.demo && <label className={styles.check}><input type="checkbox" checked={manualPassword} onChange={event => setManualPassword(event.target.checked)} />Set demo password</label>}
+        {manualPassword && <label>Password<input type="password" name="password" required minLength={15} maxLength={128} autoComplete="new-password" /><small>At least 15 characters</small></label>}
+        <button className={styles.primary} disabled={busy}>Add staff</button>
+      </form>
       {school.pending.length > 0 && <><h3>Pending invitations</h3><Table titles={["Email", "Role", "Expires", "Actions"]}>{school.pending.map(invite => <tr key={invite.id}><td>{invite.email}</td><td>{invite.role.replace("_", " ")}</td><td>{showDate(invite.expiresAt)}</td><td><div className={styles.actions}><button disabled={busy} onClick={() => void action("teacher.revokeInvite", { inviteId: invite.id })}>Revoke</button></div></td></tr>)}</Table></>}
       <Table titles={["Name", "Role", "Status", "Sections", "Actions"]}>{school.staff.map(person => <tr key={person.id}>
         <td>{person.name}<small>{person.email}</small></td><td>{person.role.replace("_", " ")}</td><td><Status value={person.status} />{person.delivery && <small>Email: {person.delivery}</small>}</td><td>

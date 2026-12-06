@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { enforceRateLimit } from "../../../lib/rate-limit";
 import { activateSchoolAccount, schoolActivationToken } from "../../../lib/school-account-activation";
-import { parseJson, rejectCrossSiteJson } from "../../../lib/validation";
+import { parseJson, rejectCrossSiteJson, schoolAccountPasswordSchema } from "../../../lib/validation";
 
 const activationForm = z.object({
   token: z.string().regex(schoolActivationToken),
-  password: z.string().min(15).max(128),
+  password: schoolAccountPasswordSchema,
 }).strict();
 
 export async function POST(request: Request) {
