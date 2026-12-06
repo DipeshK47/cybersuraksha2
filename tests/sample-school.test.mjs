@@ -7,12 +7,12 @@ import { verifyPassword } from '../app/lib/password.ts';
 
 const academy = await readFile(new URL('../db/academy.ts', import.meta.url), 'utf8');
 
-test('the Sample school has the four demo accounts with the agreed teacher/student pairing', () => {
+test('the Sample school has the six demo accounts with the agreed teacher/student pairing', () => {
   assert.deepEqual(SAMPLE_SCHOOL, { name: 'Sample', slug: 'sample' });
   const classesOf = Object.fromEntries(SAMPLE_TEACHERS.map((t) => [t.name, t.classNames]));
   const classOf = Object.fromEntries(SAMPLE_STUDENTS.map((s) => [s.name, s.className]));
-  assert.deepEqual(classesOf, { Udyan: ['8A'], Nilesh: ['6A'] });
-  assert.deepEqual(classOf, { Anshi: '8A', Maahi: '6A' });
+  assert.deepEqual(classesOf, { Udyan: ['8A'], Nilesh: ['6A'], 'Akash Kavi': ['9A'] });
+  assert.deepEqual(classOf, { Anshi: '8A', Maahi: '6A', Vrushti: '9A' });
 });
 
 test('every precomputed hash matches its documented password and no other', async () => {

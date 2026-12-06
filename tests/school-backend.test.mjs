@@ -69,20 +69,24 @@ test('school isolation, assignments, grading, marks and curriculum enforcement',
   assert.equal((await request(`/api/lms/students/${learner.id}`,other)).status,404);
   assert.equal((await request('/api/admin/school',limited)).status,403);
  });
- await t.test('Sample school demo: all four accounts sign in and each teacher sees only their own student',async()=>{
+ await t.test('Sample school demo: all six accounts sign in and each teacher sees only their own student',async()=>{
   // Credentials come from app/lib/sample-school.ts, the single place the public demo logins live.
-  const [udyanAccount,nileshAccount]=SAMPLE_TEACHERS, [anshiAccount,maahiAccount]=SAMPLE_STUDENTS;
+  const [udyanAccount,nileshAccount,akashAccount]=SAMPLE_TEACHERS, [anshiAccount,maahiAccount,vrushtiAccount]=SAMPLE_STUDENTS;
   const signIn=account=>login('teacher',{email:account.email,password:account.password});
   const studentSignIn=account=>({school:'sample',className:account.className,rollNo:account.rollNo,password:account.password});
-  const udyan=await signIn(udyanAccount), nilesh=await signIn(nileshAccount);
+  const udyan=await signIn(udyanAccount), nilesh=await signIn(nileshAccount), akash=await signIn(akashAccount);
   await login('student',studentSignIn(anshiAccount));
   await login('student',studentSignIn(maahiAccount));
+  await login('student',studentSignIn(vrushtiAccount));
   assert.equal((await request('/api/auth/student',null,'POST',{...studentSignIn(maahiAccount),password:anshiAccount.password})).status,401);
   const u=await json('/api/lms/assignments',udyan), n=await json('/api/lms/assignments',nilesh);
   assert.deepEqual(u.students.map(s=>s.name),['Anshi']);
   assert.deepEqual(u.classes.map(c=>c.name),['8A']);
   assert.deepEqual(n.students.map(s=>s.name),['Maahi']);
   assert.deepEqual(n.classes.map(c=>c.name),['6A']);
+  const a=await json('/api/lms/assignments',akash);
+  assert.deepEqual(a.students.map(s=>s.name),['Vrushti']);
+  assert.deepEqual(a.classes.map(c=>c.name),['9A']);
   assert.equal((await request('/api/admin/school',udyan)).status,403);
  });
  const q1={id:randomUUID(),prompt:'Which message is safe?',topic:'Phishing',type:'choice',options:['Ask an adult','Share a password'],correctAnswer:'Ask an adult',marks:2};
