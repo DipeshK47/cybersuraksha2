@@ -382,7 +382,16 @@ function SchoolPeople({ school, busy, submit, onExport }: { school: School; busy
         <label>Section<input name="section" placeholder="A" maxLength={4} /></label>
         <button className={styles.primary} disabled={busy}>Add section</button>
       </form>
-      <Table titles={["Section", "Grade", "Active learners"]}>{school.classrooms.map(room => <tr key={room.id}><td>{room.name}</td><td>{room.grade}</td><td>{school.learners.filter(student => student.classId === room.id && student.status === "active").length}</td></tr>)}{!school.classrooms.length && <Empty columns={3}>No sections yet.</Empty>}</Table>
+      <Table titles={["Section", "Grade", "Active learners", "Actions"]}>
+        {school.classrooms.map(room => <tr key={room.id}>
+          <td>{room.name}</td><td>{room.grade}</td>
+          <td>{school.learners.filter(student => student.classId === room.id && student.status === "active").length}</td>
+          <td><button type="button" aria-label={`Delete section ${room.name}`} disabled={busy || school.configuration.grant.status === "archived"} onClick={() => {
+            if (window.confirm(`Permanently delete section ${room.name}?`)) void action("class.delete", { classId: room.id });
+          }}>Delete</button></td>
+        </tr>)}
+        {!school.classrooms.length && <Empty columns={4}>No sections yet.</Empty>}
+      </Table>
     </section>
     <section className={styles.panel}>
       <h2>Teachers and school admins</h2>
@@ -467,7 +476,8 @@ function readCsv(source: string) {
 }
 
 function RosterImport({ school, busy, submit }: { school: School; busy: boolean; submit: Submit }) {
-  const [classId, setClassId] = useState(0);
+  const [selectedClassId, setClassId] = useState(0);
+  const classId = school.classrooms.some(room => room.id === selectedClassId) ? selectedClassId : 0;
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<{ ready: RosterRow[]; skipped: number; invalid: number } | null>(null);
   const active = school.learners.filter(row => row.status === "active").length;
@@ -508,7 +518,7 @@ function RosterImport({ school, busy, submit }: { school: School; busy: boolean;
       } catch (error) { setError(error instanceof Error ? error.message : "The CSV could not be read."); }
     }} /></label>
     {error && <p role="alert" className={styles.error}>{error}</p>}
-    {preview && <div className={styles.preview}><p>{preview.ready.length} ready · {preview.skipped} duplicates · {preview.invalid} invalid{seats !== null ? ` · ${seats} seats available` : ""}</p>
+    {classId > 0 && preview && <div className={styles.preview}><p>{preview.ready.length} ready · {preview.skipped} duplicates · {preview.invalid} invalid{seats !== null ? ` · ${seats} seats available` : ""}</p>
       {preview.ready.length > 0 && <details><summary>Preview roster rows</summary><Table titles={["Name", "Roll number", "Email"]}>{preview.ready.map(row => <tr key={row.rollNo}><td>{row.name}</td><td>{row.rollNo}</td><td>{row.email}</td></tr>)}</Table></details>}
       <button type="button" className={styles.primary} disabled={busy || !preview.ready.length || (seats !== null && preview.ready.length > seats)} onClick={async () => {
         if (await submit({ action: "students.import", schoolId: school.id, classId, students: preview.ready })) setPreview(null);

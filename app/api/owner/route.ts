@@ -19,6 +19,7 @@ const operation = z.discriminatedUnion("action", [
   z.object({ action: z.literal("school.update"), schoolId: id, revision: z.number().int().nonnegative(), profile, configuration: schoolGrant }),
   z.object({ action: z.literal("request.review"), requestId: id, status: z.enum(["contacted", "approved", "declined"]), notes: z.string().trim().max(2000) }),
   z.object({ action: z.literal("class.create"), schoolId: id, classroom: createClassSchema }),
+  z.object({ action: z.literal("class.delete"), schoolId: id, classId: id }),
   z.object({ action: z.literal("teacher.invite"), schoolId: id, name: z.string().trim().min(2).max(120), email, role: z.enum(["teacher", "school_admin"]) }),
   z.object({ action: z.literal("teacher.reset"), schoolId: id, teacherId: id }),
   z.object({ action: z.literal("teacher.revokeInvite"), schoolId: id, inviteId: id }),
@@ -165,6 +166,24 @@ async function runOperation(owner: string, input: Operation, origin: string): Pr
         auditOwner(owner, input.action, schoolId, String(teacher.id), { from: teacher.status, to: input.status }),
       ]);
     }
+    return Response.json({ ok: true });
+  }
+  if (input.action === "class.delete") {
+    const { classId } = input;
+    const [room] = await db.select({ name: classes.name, grade: classes.grade }).from(classes)
+      .where(and(eq(classes.id, classId), eq(classes.schoolId, schoolId)));
+    if (!room) return problem("Section not found in this school.", 404);
+
+    const [deleted] = await writeBatch([
+      sql`DELETE FROM classes WHERE id = ${classId} AND school_id = ${schoolId}
+        AND NOT EXISTS (SELECT 1 FROM students WHERE class_id = classes.id)
+        AND NOT EXISTS (SELECT 1 FROM students WHERE school_id = classes.school_id AND class_name = classes.name)
+        AND NOT EXISTS (SELECT 1 FROM assignments WHERE class_id = classes.id)`,
+      sql`INSERT INTO owner_audit (owner, action, school_id, target, metadata, created_at)
+        SELECT ${owner}, ${input.action}, ${schoolId}, ${String(classId)}, ${JSON.stringify(room)}, ${Date.now()}
+        WHERE changes() = 1`,
+    ]);
+    if (!deleted.meta.changes) return problem("Sections with students or assignments cannot be deleted. Refresh to check if the section is still listed.", 409);
     return Response.json({ ok: true });
   }
   const allowedGrades: number[] = school.grant ? JSON.parse(school.grant.grades) : ownerCatalog.grades;

@@ -439,8 +439,25 @@ test('owner grants, capacity, lifecycle, and individual learner accounts', async
    await action({ action: 'template.save', name: 'Retired', configuration }, 400);
    const schoolSlug = (await legacy.prepare('SELECT slug FROM schools WHERE id = ?').bind(schoolId).first()).slug;
    assert.match(schoolSlug, /^school-[a-f0-9-]{36}$/);
-   const { id: classId } = await action({ action: 'class.create', schoolId, classroom: { grade: 7, section: 'A' } }, 201);
-   await action({ action: 'class.create', schoolId, classroom: { grade: 7, section: 'B' } }, 409);
+   const addSection = section => ({ action: 'class.create', schoolId, classroom: { grade: 7, section } });
+   const { id: unusedClassId } = await action(addSection('B'), 201);
+   const deleteSection = classId => ({ action: 'class.delete', schoolId, classId });
+   await expect('/api/owner', 403, { method: 'POST', body: deleteSection(unusedClassId) });
+   await action({ ...deleteSection(unusedClassId), schoolId: 91 }, 404);
+   await action(addSection('A'), 409);
+   await action(deleteSection(unusedClassId));
+   await action(deleteSection(unusedClassId), 404);
+   const afterDelete = await verifyOwner(`/api/owner?school=${schoolId}`);
+   assert.deepEqual(afterDelete.classrooms, []);
+   const deletionHistory = afterDelete.history.filter(entry => entry.action === 'class.delete');
+   assert.equal(deletionHistory.length, 1);
+   assert.equal(deletionHistory[0].target, String(unusedClassId));
+   assert.equal(JSON.parse(deletionHistory[0].metadata).name, '7B');
+
+   const { id: classId } = await action(addSection('A'), 201);
+   const { id: legacyClassId } = await action({ ...addSection('A'), schoolId: 91 }, 201);
+   await legacy.prepare("INSERT INTO students (school_id, class_name, roll_no, name, password_hash, status) VALUES (91, '7A', '01', 'Legacy Learner', 'fixture', 'suspended')").run();
+   await action({ ...deleteSection(legacyClassId), schoolId: 91 }, 409);
    const invite = { action: 'teacher.invite', schoolId, name: 'Pilot Admin', email: 'pilot-admin@example.test', role: 'school_admin' };
    const first = await action(invite, 201);
    assert.equal(first.activation, 'queued');
@@ -465,6 +482,14 @@ test('owner grants, capacity, lifecycle, and individual learner accounts', async
    await expect('/api/owner', 403, { cookie: teacher });
    await expect('/api/admin/school', 403, { method: 'PUT', cookie: teacher, body: { schoolName: 'Pilot School', grades: [7, 8], subjects: ['Cybersecurity'] } });
 
+   const draft = await expect('/api/lms/assignments', 201, { method: 'POST', cookie: teacher, body: {
+     title: 'Draft assessment', classId, moduleIds: [], totalMarks: 2, dueAt: Date.now() + 86400000,
+     questions: [{ id: randomUUID(), prompt: 'How can you check if a message is safe?', topic: 'Phishing', type: 'text', options: [], marks: 2 }],
+   } });
+   await action(deleteSection(classId), 409);
+   await expect(`/api/lms/assignments/${draft.data.assignment.id}`, 200, { cookie: teacher });
+   await legacy.prepare('DELETE FROM assignments WHERE id = ?').bind(draft.data.assignment.id).run();
+
    const importRoster = rollNo => request('/api/owner', { method: 'POST', cookie: owner, body: {
      action: 'students.import', schoolId, classId, students: [{ name: 'Pilot Learner', rollNo, email: 'pilot-learner@example.test' }],
    } });
@@ -474,6 +499,7 @@ test('owner grants, capacity, lifecycle, and individual learner accounts', async
    const replay = await importRoster(learner.rollNo);
    assert.equal(replay.status, 201);
    assert.deepEqual(await replay.json(), { students: [], skipped: 1 });
+   await action(deleteSection(classId), 409);
    const initialStudentToken = await schoolToken('pilot-learner@example.test');
    await expect('/api/auth/activate-account', 400, { ...setPassword(initialStudentToken), body: { token: initialStudentToken, password: 'short' } });
    await expect('/api/auth/activate-account', 200, setPassword(initialStudentToken));
