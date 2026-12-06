@@ -5,6 +5,7 @@ import { getDb } from "../../../db";
 import { ensureMigrated } from "../../../db/migrate";
 import { classes, individualCustomers, invites, ownerRequestReview, schoolAccess, schoolRequests, schools, sessions, studentSessions, students, teacherClasses, teachers } from "../../../db/schema";
 import { capacityError, licenseOpen } from "../../lib/access-state";
+import { defaultSchoolGrades } from "../../lib/content-policy";
 import { csvText } from "../../lib/csv";
 import { ownerIdentity, ownerRequestAllowed } from "../../lib/owner-auth";
 import { auditOwner, grant, id, ownerCatalog, ownerCustomer, ownerOverview, ownerSchool, profile, schoolGrant, storeGrant } from "../../lib/owner-data";
@@ -16,6 +17,7 @@ const email = z.email().max(254).transform(value => value.toLowerCase());
 const accountStatus = z.enum(["active", "suspended"]);
 const operation = z.discriminatedUnion("action", [
   z.object({ action: z.literal("school.create"), profile, requestId: id.optional() }),
+  z.object({ action: z.literal("school.delete"), schoolId: id, confirmedName: z.string().min(2).max(160) }),
   z.object({ action: z.literal("school.update"), schoolId: id, revision: z.number().int().nonnegative(), profile, configuration: schoolGrant }),
   z.object({ action: z.literal("request.review"), requestId: id, status: z.enum(["contacted", "approved", "declined"]), notes: z.string().trim().max(2000) }),
   z.object({ action: z.literal("class.create"), schoolId: id, classroom: createClassSchema }),
@@ -117,9 +119,20 @@ async function runOperation(owner: string, input: Operation, origin: string): Pr
   if (input.action === "customer.update" || input.action === "customer.activate") return customerOperation(owner, input, origin);
   const schoolId = input.schoolId;
   if (input.action === "school.update") return updateSchool(owner, input);
-  const [school] = await db.select({ id: schools.id, grant: schoolAccess }).from(schools)
+  const [school] = await db.select({ name: schools.name, slug: schools.slug, grant: schoolAccess }).from(schools)
     .leftJoin(schoolAccess, eq(schools.id, schoolAccess.schoolId)).where(eq(schools.id, schoolId));
   if (!school) return problem("School not found.", 404);
+  if (input.action === "school.delete") {
+    if (input.confirmedName !== school.name) return problem("Enter the school's exact name to delete it.", 400);
+    const [deleted] = await writeBatch([
+      db.delete(schools).where(and(eq(schools.id, schoolId), eq(schools.name, input.confirmedName))),
+      sql`INSERT INTO owner_audit (owner, action, target, metadata, created_at)
+        SELECT ${owner}, ${input.action}, ${String(schoolId)}, ${JSON.stringify({ name: school.name, slug: school.slug })}, ${Date.now()}
+        WHERE changes() = 1`,
+    ]);
+    if (!deleted.meta.changes) return problem("The school changed. Refresh before deleting it.", 409);
+    return Response.json({ ok: true });
+  }
   if (input.action === "school.export") {
     const rows = await db.select({ id: students.id, name: students.name, className: students.className, rollNo: students.rollNo, status: students.status })
       .from(students).where(eq(students.schoolId, schoolId));
@@ -186,7 +199,7 @@ async function runOperation(owner: string, input: Operation, origin: string): Pr
     if (!deleted.meta.changes) return problem("Sections with students or assignments cannot be deleted. Refresh to check if the section is still listed.", 409);
     return Response.json({ ok: true });
   }
-  const allowedGrades: number[] = school.grant ? JSON.parse(school.grant.grades) : ownerCatalog.grades;
+  const allowedGrades: number[] = school.grant ? JSON.parse(school.grant.grades) : defaultSchoolGrades;
   if (input.action === "class.create") {
     const { grade } = input.classroom;
     if (!allowedGrades.includes(grade) || !ownerCatalog.grades.includes(grade)) return problem("Grant this grade before creating its classroom.", 409);
@@ -250,7 +263,18 @@ async function updateSchool(owner: string, input: Extract<Operation, { action: "
   const update = school.managed
     ? db.update(schoolAccess).set(updated).where(and(eq(schoolAccess.schoolId, input.schoolId), eq(schoolAccess.revision, input.revision))).returning({ revision: schoolAccess.revision })
     : db.insert(schoolAccess).values({ schoolId: input.schoolId, ...updated }).onConflictDoNothing().returning({ revision: schoolAccess.revision });
-  const changes = await writeBatch([update, audit, rename, ...(revoke ? [
+  const previous = school.configuration.grant;
+  const newGrades = value.grades.filter(grade => !previous.grades.includes(grade));
+  const newGradeModules = new Set(newGrades.flatMap(grade => value.moduleGrants[grade] ?? []));
+  const newSubjects = value.subjects.filter(subject => !previous.subjects.includes(subject)
+    || ownerCatalog.modules.some(module => module.strand === subject && newGradeModules.has(module.id)));
+  const curriculum = newGrades.length || newSubjects.length ? [
+    sql`UPDATE school_settings SET
+      grades = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(school_settings.grades) UNION SELECT value FROM json_each(${JSON.stringify(newGrades)}))),
+      subjects = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(school_settings.subjects) UNION SELECT value FROM json_each(${JSON.stringify(newSubjects)})))
+      WHERE school_id = ${input.schoolId} AND changes() = 1`,
+  ] : [];
+  const changes = await writeBatch([update, audit, rename, ...curriculum, ...(revoke ? [
     sql`DELETE FROM sessions WHERE teacher_id IN (SELECT id FROM teachers WHERE school_id = ${input.schoolId}) AND EXISTS (SELECT 1 FROM school_access WHERE school_id = ${input.schoolId} AND revision = ${revision})`,
     sql`DELETE FROM student_sessions WHERE student_id IN (SELECT id FROM students WHERE school_id = ${input.schoolId}) AND EXISTS
       (SELECT 1 FROM school_access WHERE school_id = ${input.schoolId} AND revision = ${revision})`,

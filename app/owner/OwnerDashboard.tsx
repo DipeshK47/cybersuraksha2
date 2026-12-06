@@ -63,6 +63,20 @@ export function OwnerDashboard() {
     return () => { ignore = true; };
   }, [area, selected, overview]);
 
+  const checkingDelivery = school && [...school.staff, ...school.learners]
+    .some(account => account.delivery === "Queued" || account.delivery === "Retry scheduled");
+  useEffect(() => {
+    if (!school?.id || !checkingDelivery || busy) return;
+    const schoolId = school.id;
+    let active = true;
+    const poll = setInterval(() => {
+      api<School>(`?school=${schoolId}`).then(data => {
+        if (active) setSchool(data);
+      }).catch(() => {});
+    }, 5_000);
+    return () => { active = false; clearInterval(poll); };
+  }, [school?.id, checkingDelivery, busy]);
+
   function navigate(next: Area, account: number | null = null, filter = "") {
     setArea(next); setSelected(account); setQuery(""); setStatus(filter); setCreating(false);
     setSchool(null); setCustomer(null); setError(""); setNotice(""); setOneTime(null);
@@ -73,9 +87,16 @@ export function OwnerDashboard() {
     try {
       const result = await api<Result>("", input);
       if (result.acceptUrl) setOneTime(result);
+      if (input.action === "school.delete") {
+        navigate("Schools");
+        setOverview(await api<Overview>());
+        setNotice("School deleted.");
+        return result;
+      }
       await refresh();
-      if (result.students) setNotice(`${result.students.length} activation email(s) queued${result.skipped ? ` · ${result.skipped} existing rows skipped` : ""}.`);
-      else setNotice(result.activation === "queued" ? "Password email queued." : "Changes saved.");
+      if (result.students) setNotice(`${result.students.length} students added${result.skipped ? ` · ${result.skipped} existing rows skipped` : ""}.`);
+      else if (input.action === "teacher.invite") setNotice("Staff account created.");
+      else setNotice(result.activation === "queued" ? "Password email requested." : "Changes saved.");
       return result;
     } catch (error) {
       setError(error instanceof Error ? error.message : "The request failed.");
@@ -122,6 +143,10 @@ export function OwnerDashboard() {
           <h1>{school?.name ?? customer?.name ?? area}</h1>
           {customer && <p>{customer.email}</p>}
         </div>
+        {school && <button type="button" disabled={busy} onClick={() => {
+          const confirmedName = window.prompt(`Permanently delete ${school.name} and its accounts, sections, assignments and progress? Type the exact school name to confirm.`);
+          if (confirmedName !== null) void submit({ action: "school.delete", schoolId: school.id, confirmedName });
+        }}>Delete school</button>}
         {selected === null && (area === "Schools" || area === "Customers") && <button type="button" className={styles.primary} onClick={() => setCreating(!creating)}>{creating ? "Cancel" : area === "Schools" ? "Add school" : "Add customer"}</button>}
       </header>
       {error && <p className={styles.error} role="alert">{error}</p>}

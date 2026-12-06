@@ -1,0 +1,1 @@
+ALTER TABLE `school_account_activations` ADD `last_error_code` text;

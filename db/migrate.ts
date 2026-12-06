@@ -8,8 +8,9 @@ import ownerDashboard from "../drizzle/0005_owner_dashboard.sql?raw";
 import ownerCapacity from "../drizzle/0006_owner_capacity.sql?raw";
 import ownerAuthenticator from "../drizzle/0007_owner_authenticator.sql?raw";
 import schoolAccountActivation from "../drizzle/0008_school_account_activation.sql?raw";
+import schoolDeliveryStatus from "../drizzle/0009_school_delivery_status.sql?raw";
 import { playableModules } from "../app/data/module-registry";
-import { availableSchoolGrades, schoolSubjects } from "../app/lib/content-policy";
+import { defaultSchoolGrades, schoolSubjects } from "../app/lib/content-policy";
 
 /**
  * In-app D1 migrator.
@@ -34,6 +35,7 @@ const MIGRATIONS: Array<{ tag: string; sql: string }> = [
   { tag: "0006_owner_capacity", sql: ownerCapacity },
   { tag: "0007_owner_authenticator", sql: ownerAuthenticator },
   { tag: "0008_school_account_activation", sql: schoolAccountActivation },
+  { tag: "0009_school_delivery_status", sql: schoolDeliveryStatus },
 ];
 
 let migrationPromise: Promise<void> | null = null;
@@ -101,7 +103,7 @@ async function runMigrations(): Promise<void> {
           ))) FROM json_each(existing.grades) AS g
         ) FROM existing
         WHERE NOT EXISTS (SELECT 1 FROM _migrations WHERE tag = '0005_owner_dashboard')
-      `).bind(JSON.stringify(playableModules), JSON.stringify(availableSchoolGrades), JSON.stringify(schoolSubjects)));
+      `).bind(JSON.stringify(playableModules), JSON.stringify(defaultSchoolGrades), JSON.stringify(schoolSubjects)));
     }
     batch.push(
       db

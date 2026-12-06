@@ -1,7 +1,7 @@
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { getDb, inChunks } from ".";
 import { ensureMigrated } from "./migrate";
-import { classes, runs, schools, students, teacherClasses, teachers } from "./schema";
+import { classes, ownerAudit, runs, schools, students, teacherClasses, teachers } from "./schema";
 import { hashPassword } from "../app/lib/password";
 import { DEMO_TEACHER_PASSWORD_HASH, UNUSABLE_STUDENT_HASH } from "../app/lib/demo-account";
 import { SAMPLE_SCHOOL, SAMPLE_STUDENTS, SAMPLE_TEACHERS } from "../app/lib/sample-school";
@@ -143,6 +143,13 @@ async function seedAcademy(): Promise<void> {
   if (sampleSchoolEnabled()) await seedSampleSchool();
 }
 
+// A fresh isolate must not recreate a school that the owner deleted.
+async function schoolWasDeleted(slug: string): Promise<boolean> {
+  const [deletion] = await getDb().select({ id: ownerAudit.id }).from(ownerAudit)
+    .where(and(eq(ownerAudit.action, "school.delete"), sql`json_extract(${ownerAudit.metadata}, '$.slug') = ${slug}`)).limit(1);
+  return Boolean(deletion);
+}
+
 async function seedMainAccounts(): Promise<void> {
   const realAdmin = realAdminFromEnv();
   if (realAdmin) await seedRealAdmin(realAdmin);
@@ -164,7 +171,10 @@ async function seedSampleSchool(): Promise<void> {
   const db = getDb();
 
   let [school] = await db.select().from(schools).where(eq(schools.slug, SAMPLE_SCHOOL.slug)).limit(1);
-  if (!school) [school] = await db.insert(schools).values(SAMPLE_SCHOOL).returning();
+  if (!school) {
+    if (await schoolWasDeleted(SAMPLE_SCHOOL.slug)) return;
+    [school] = await db.insert(schools).values(SAMPLE_SCHOOL).returning();
+  }
 
   const classNames = Array.from(new Set(SAMPLE_STUDENTS.map((s) => s.className)));
   const existingClasses = await db
@@ -247,6 +257,7 @@ async function seedRealAdmin(admin: {
     .where(eq(schools.slug, slug))
     .limit(1);
   if (!school) {
+    if (await schoolWasDeleted(slug)) return;
     [school] = await db
       .insert(schools)
       .values({ name: admin.schoolName, slug })
@@ -286,6 +297,7 @@ async function seedDemoAcademy(safe: boolean): Promise<void> {
     .where(eq(schools.slug, demoSchool.slug))
     .limit(1);
   if (!school) {
+    if (await schoolWasDeleted(demoSchool.slug)) return;
     [school] = await db.insert(schools).values(demoSchool).returning();
   }
 

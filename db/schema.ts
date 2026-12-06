@@ -639,6 +639,7 @@ export const schoolAccountActivations = sqliteTable("school_account_activations"
   attempts: integer("attempts").notNull().default(0),
   lease: text("lease"),
   sentAt: integer("sent_at"),
+  lastErrorCode: text("last_error_code"),
 }, table => [
   check("school_activation_one_account", sql`(${table.teacherId} IS NULL) <> (${table.studentId} IS NULL)`),
   index("school_activation_delivery_idx").on(table.nextAttemptAt).where(sql`${table.sentAt} IS NULL AND ${table.usedAt} IS NULL AND ${table.revokedAt} IS NULL`),

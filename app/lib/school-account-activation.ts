@@ -241,10 +241,16 @@ export async function deliverSchoolAccountEmails(send?: SendActivationEmail) {
     const owned = and(eq(schoolAccountActivations.id, claimed.id), eq(schoolAccountActivations.lease, lease));
     try {
       await sendActivation(config, claimed, { schoolName, staffName, studentName, className, rollNo });
-      await db.update(schoolAccountActivations).set({ sentAt: Date.now(), lease: null }).where(owned);
-    } catch {
-      await db.update(schoolAccountActivations).set({ nextAttemptAt: Date.now() + 60_000 * 2 ** (claimed.attempts - 1), lease: null }).where(owned);
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      const lastErrorCode = typeof code === "string" && /^E_[A-Z0-9_]{1,60}$/.test(code) ? code : "DELIVERY_ERROR";
+      console.error("School account email rejected", { code: lastErrorCode, attempt: claimed.attempts });
+      await db.update(schoolAccountActivations).set({
+        lastErrorCode, nextAttemptAt: Date.now() + 60_000 * 2 ** (claimed.attempts - 1), lease: null,
+      }).where(owned);
+      continue;
     }
+    await db.update(schoolAccountActivations).set({ sentAt: Date.now(), lastErrorCode: null, lease: null }).where(owned);
   }
 }
 
@@ -268,15 +274,23 @@ export async function schoolActivationStates(schoolId: number) {
   const rows = await getDb().select({
     teacherId: schoolAccountActivations.teacherId, studentId: schoolAccountActivations.studentId,
     attempts: schoolAccountActivations.attempts, sentAt: schoolAccountActivations.sentAt,
-    expiresAt: schoolAccountActivations.expiresAt,
+    expiresAt: schoolAccountActivations.expiresAt, lastErrorCode: schoolAccountActivations.lastErrorCode,
   }).from(schoolAccountActivations).where(and(
     eq(schoolAccountActivations.schoolId, schoolId),
     isNull(schoolAccountActivations.usedAt), isNull(schoolAccountActivations.revokedAt),
   )).orderBy(schoolAccountActivations.createdAt);
   const staff = new Map<number, string>(), learners = new Map<number, string>();
   const now = Date.now();
+  const configured = Boolean(deliveryConfig());
   for (const row of rows) {
-    const state = row.expiresAt <= now ? "Expired" : row.sentAt ? "Sent" : row.attempts >= attemptLimit ? "Failed" : "Queued";
+    let state = "Queued";
+    if (row.expiresAt <= now) state = "Expired";
+    else if (row.sentAt) state = "Sent";
+    else if (row.lastErrorCode === "E_RECIPIENT_PLAN_RESTRICTED") state = "Blocked by email plan";
+    else if (row.lastErrorCode === "E_RECIPIENT_SUPPRESSED") state = "Address suppressed";
+    else if (row.attempts >= attemptLimit) state = "Delivery failed";
+    else if (!configured && !row.attempts) state = "Email service unavailable";
+    else if (row.lastErrorCode) state = "Retry scheduled";
     if (row.teacherId) staff.set(row.teacherId, state);
     if (row.studentId) learners.set(row.studentId, state);
   }

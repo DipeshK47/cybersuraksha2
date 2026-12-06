@@ -47,7 +47,9 @@ export default { async fetch(request) {
  if (path === '/__test/account-mail') {
    const sent = [];
    await deliverSchoolAccountEmails(async message => {
-     if (new URL(request.url).searchParams.has('fail')) throw Error('Simulated unavailable mail service');
+     const fail = new URL(request.url).searchParams.get('fail');
+     if (fail === 'plan') throw Object.assign(new Error('Simulated plan restriction'), { code: 'E_RECIPIENT_PLAN_RESTRICTED' });
+     if (fail) throw Error('Simulated unavailable mail service');
      sent.push(message);
    });
    return Response.json(sent);
@@ -387,6 +389,7 @@ test('owner grants, capacity, lifecycle, and individual learner accounts', async
      legacy.prepare('CREATE TABLE _migrations (tag TEXT PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP)'),
      legacy.prepare("INSERT INTO _migrations(tag) VALUES ('0000_baseline'),('0001_student_sessions'),('0002_keen_zaladane'),('0003_aspiring_hiroim'),('0004_icy_toro')"),
      legacy.prepare("INSERT INTO schools (id,name,slug) VALUES (91,'Existing School','existing')"),
+     legacy.prepare("INSERT INTO schools (id,name,slug) VALUES (92,'Sample','sample')"),
      legacy.prepare("INSERT INTO school_settings (school_id,grades,subjects) VALUES (91,'[7]','[\"Cybersecurity\"]')"),
    ]);
    const authenticate = (body, cookie) => ({ method: 'POST', body, cookie });
@@ -408,6 +411,10 @@ test('owner grants, capacity, lifecycle, and individual learner accounts', async
    const action = (body, status = 200) => expect('/api/owner', status, { method: 'POST', cookie: owner, body }).then(result => result.data);
    const verifyOwner = path => expect(path, 200, { cookie: owner }).then(result => result.data);
 
+   await action({ action: 'school.delete', schoolId: 92, confirmedName: 'Sample' });
+   const publicSchools = await expect('/api/schools', 200);
+   assert.ok(publicSchools.data.schools.every(school => school.slug !== 'sample'));
+
    const overview = await verifyOwner('/api/owner');
    const allowed = overview.catalog.modules.find(module => module.grades.includes(7) && module.strand === 'Cybersecurity');
    const denied = overview.catalog.modules.find(module => module.id !== allowed.id && module.grades.includes(7) && module.strand === 'Cybersecurity');
@@ -425,7 +432,18 @@ test('owner grants, capacity, lifecycle, and individual learner accounts', async
    const create = { action: 'school.create', profile, requestId };
    const { id: schoolId } = await action(create, 201);
    assert.equal((await action(create)).id, schoolId);
-   const activeGrant = { status: 'active', grades: [7], subjects: ['Cybersecurity'], moduleGrants: { 7: [allowed.id] }, startsAt: null, endsAt: null };
+   const primaryModules = [3, 4, 5].map(grade => {
+     assert.ok(overview.catalog.grades.includes(grade));
+     const lesson = overview.catalog.modules.find(module => module.grades.includes(grade));
+     assert.ok(lesson, `Class ${grade} has a playable module`);
+     return [grade, lesson];
+   });
+   await legacy.prepare("INSERT INTO school_settings (school_id, grades, subjects) VALUES (?, ?, ?)").bind(schoolId, '[7]', '["Cybersecurity"]').run();
+   const activeGrant = {
+     status: 'active', grades: [3, 4, 5, 7], subjects: [...new Set(['Cybersecurity', ...primaryModules.map(([, module]) => module.strand)])],
+     moduleGrants: { 7: [allowed.id], ...Object.fromEntries(primaryModules.map(([grade, module]) => [grade, [module.id]])) },
+     startsAt: null, endsAt: null,
+   };
    const configuration = { grant: activeGrant, studentLimit: 1, teacherLimit: 1, sectionLimit: 1, delegated: true };
    const publish = (revision, next = configuration, status = 200) => action({ action: 'school.update', schoolId, revision, profile, configuration: next }, status);
 
@@ -454,6 +472,10 @@ test('owner grants, capacity, lifecycle, and individual learner accounts', async
    assert.equal(deletionHistory[0].target, String(unusedClassId));
    assert.equal(JSON.parse(deletionHistory[0].metadata).name, '7B');
 
+   for (const [grade] of primaryModules) {
+     const { id } = await action({ action: 'class.create', schoolId, classroom: { grade, section: 'A' } }, 201);
+     await action(deleteSection(id));
+   }
    const { id: classId } = await action(addSection('A'), 201);
    const { id: legacyClassId } = await action({ ...addSection('A'), schoolId: 91 }, 201);
    await legacy.prepare("INSERT INTO students (school_id, class_name, roll_no, name, password_hash, status) VALUES (91, '7A', '01', 'Legacy Learner', 'fixture', 'suspended')").run();
@@ -475,17 +497,24 @@ test('owner grants, capacity, lifecycle, and individual learner accounts', async
    };
    const setPassword = (token, extra = {}) => ({ method: 'POST', body: { token, password: passwordForSchool, ...extra } });
    await expect('/api/auth/teacher', 401, teacherLogin);
+   await expect('/__test/account-mail?fail=plan', 200);
+   const blocked = await verifyOwner(`/api/owner?school=${schoolId}`);
+   assert.equal(blocked.staff[0].delivery, 'Blocked by email plan');
+   await legacy.prepare('UPDATE school_account_activations SET next_attempt_at = 0 WHERE teacher_id = ?').bind(first.teacher.id).run();
    const teacherToken = await schoolToken(invite.email);
    await expect('/api/auth/activate-account', 400, setPassword(teacherToken, { schoolId: 91 }));
    await expect('/api/auth/activate-account', 200, setPassword(teacherToken));
    const teacher = session((await expect('/api/auth/teacher', 200, teacherLogin)).response);
    await expect('/api/owner', 403, { cookie: teacher });
+   const curriculum = await expect('/api/admin/school', 200, { cookie: teacher });
+   assert.deepEqual([...curriculum.data.grades].sort((a, b) => a - b), [3, 4, 5, 7]);
    await expect('/api/admin/school', 403, { method: 'PUT', cookie: teacher, body: { schoolName: 'Pilot School', grades: [7, 8], subjects: ['Cybersecurity'] } });
 
-   const draft = await expect('/api/lms/assignments', 201, { method: 'POST', cookie: teacher, body: {
+   const makeDraft = (cookie = teacher) => expect('/api/lms/assignments', 201, { method: 'POST', cookie, body: {
      title: 'Draft assessment', classId, moduleIds: [], totalMarks: 2, dueAt: Date.now() + 86400000,
      questions: [{ id: randomUUID(), prompt: 'How can you check if a message is safe?', topic: 'Phishing', type: 'text', options: [], marks: 2 }],
    } });
+   const draft = await makeDraft();
    await action(deleteSection(classId), 409);
    await expect(`/api/lms/assignments/${draft.data.assignment.id}`, 200, { cookie: teacher });
    await legacy.prepare('DELETE FROM assignments WHERE id = ?').bind(draft.data.assignment.id).run();
@@ -527,6 +556,20 @@ test('owner grants, capacity, lifecycle, and individual learner accounts', async
    await expect('/api/lms/progress', 200, { cookie: individual });
    await expect('/api/lms/assignments', 401, { cookie: individual });
    await expect('/api/owner', 403, { cookie: individual });
+   const restoredTeacher = session((await expect('/api/auth/teacher', 200, teacherLogin)).response);
+   const assignmentToDelete = (await makeDraft(restoredTeacher)).data.assignment.id;
+   const removeSchool = { action: 'school.delete', schoolId, confirmedName: profile.name };
+   await expect('/api/owner', 403, { method: 'POST', cookie: restoredTeacher, body: removeSchool });
+   await action({ ...removeSchool, confirmedName: 'Existing School' }, 400);
+   await action(removeSchool);
+   assert.equal(await legacy.prepare('SELECT id FROM assignments WHERE id = ?').bind(assignmentToDelete).first(), null);
+   await expect(`/api/owner?school=${schoolId}`, 404, { cookie: owner });
+   await expect('/api/auth/student', 401, studentLogin);
+   await expect('/api/auth/teacher', 401, teacherLogin);
+   assert.ok((await verifyOwner('/api/owner?school=91')).classrooms.some(room => room.id === legacyClassId));
+   const deleted = (await verifyOwner('/api/owner')).history.find(entry => entry.action === 'school.delete');
+   assert.deepEqual(JSON.parse(deleted.metadata), { name: profile.name, slug: schoolSlug });
+   assert.equal(deleted.target, String(schoolId));
    await expect('/api/owner/auth', 200, authenticate({ action: 'sign-out' }, owner));
    await expect('/api/owner', 403, { cookie: owner });
  } finally { await mf.dispose(); }

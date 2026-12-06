@@ -1,7 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "../../db";
 import { classes, individualCustomers, schools, schoolAccess, schoolSettings } from "../../db/schema";
-import { availableSchoolGrades, schoolSubjects, type ContentAccess, type ModuleGrants } from "./content-policy";
+import { availableSchoolGrades, defaultSchoolGrades, schoolSubjects, type ContentAccess, type ModuleGrants } from "./content-policy";
 import { licenseOpen } from "./access-state";
 import { scopedClassIdsQuery } from "./auth";
 import type { SessionTeacher } from "./session";
@@ -29,7 +29,7 @@ export async function schoolContent(schoolId: number): Promise<ContentAccess> {
     .where(eq(schools.id, schoolId));
   if (!row) return { schoolName: "School", grades: [], subjects: [] };
   const { school, settings, grant } = row;
-  const base = grant ? grantedContent(school.name, grant) : { schoolName: school.name, grades: availableSchoolGrades, subjects: schoolSubjects };
+  const base = grant ? grantedContent(school.name, grant) : { schoolName: school.name, grades: defaultSchoolGrades, subjects: schoolSubjects };
   if (!settings) return base;
   const grades: number[] = JSON.parse(settings.grades);
   const subjects: string[] = JSON.parse(settings.subjects);

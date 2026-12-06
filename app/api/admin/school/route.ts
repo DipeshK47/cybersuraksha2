@@ -4,7 +4,7 @@ import { getDb } from "../../../../db";
 import { schoolAccess, schools, schoolSettings } from "../../../../db/schema";
 import { requireRole } from "../../../lib/auth";
 import { grantedContent, schoolContent } from "../../../lib/content-access";
-import { availableSchoolGrades, schoolSubjects } from "../../../lib/content-policy";
+import { availableSchoolGrades, defaultSchoolGrades, schoolSubjects } from "../../../lib/content-policy";
 import { writeAudit } from "../../../lib/audit";
 import { parseJson } from "../../../lib/validation";
 
@@ -13,7 +13,7 @@ export async function GET(request: Request) {
   if (auth instanceof Response) return auth;
   const [limit] = await getDb().select().from(schoolAccess).where(eq(schoolAccess.schoolId, auth.schoolId));
   const allowed = limit ? grantedContent("", limit) : null;
-  return Response.json({ ...await schoolContent(auth.schoolId), availableGrades: allowed?.grades ?? availableSchoolGrades, availableSubjects: allowed?.subjects ?? schoolSubjects });
+  return Response.json({ ...await schoolContent(auth.schoolId), availableGrades: allowed?.grades ?? defaultSchoolGrades, availableSubjects: allowed?.subjects ?? schoolSubjects });
 }
 
 export async function PUT(request: Request) {
@@ -30,6 +30,9 @@ export async function PUT(request: Request) {
   const values = { schoolId: auth.schoolId, grades: JSON.stringify(grades), subjects: JSON.stringify(subjects) };
   const db = getDb();
   const [limit] = await db.select().from(schoolAccess).where(eq(schoolAccess.schoolId, auth.schoolId));
+  if (!limit && grades.some(grade => !defaultSchoolGrades.includes(grade))) {
+    return Response.json({ error: "Choose only grades included in the school’s access." }, { status: 403 });
+  }
   if (limit) {
     if (!limit.delegated) return Response.json({ error: "Your school profile and curriculum are managed by the platform owner." }, { status: 403 });
     const allowed = grantedContent("", limit);

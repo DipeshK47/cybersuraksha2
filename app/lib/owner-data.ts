@@ -4,7 +4,7 @@ import { getDb } from "../../db";
 import { ensureMigrated } from "../../db/migrate";
 import { classes, individualCustomers, invites, ownerAudit, ownerRequestReview, schoolAccess, schoolRequests, schools, schoolSettings, students, teachers } from "../../db/schema";
 import { playableModules } from "../data/module-registry";
-import { availableSchoolGrades, schoolSubjects } from "./content-policy";
+import { availableSchoolGrades, defaultSchoolGrades, schoolSubjects } from "./content-policy";
 import { schoolActivationStates } from "./school-account-activation";
 import { licenseOpen } from "./access-state";
 
@@ -125,7 +125,8 @@ export async function ownerSchool(schoolId: number) {
     db.get<{ completed: number }>(sql`SELECT count(*) AS completed FROM runs JOIN students ON students.id = runs.student_id WHERE students.school_id = ${schoolId} AND runs.status = 'completed'`),
     schoolActivationStates(schoolId),
   ]);
-  const settings = { grades: row.settings ? JSON.parse(row.settings.grades) as number[] : availableSchoolGrades, subjects: row.settings ? JSON.parse(row.settings.subjects) as string[] : schoolSubjects };
+  const configuredGrades: number[] = row.settings ? JSON.parse(row.settings.grades) : defaultSchoolGrades;
+  const settings = { grades: defaultSchoolGrades.filter(grade => configuredGrades.includes(grade)), subjects: row.settings ? JSON.parse(row.settings.subjects) as string[] : schoolSubjects };
   const fallback = {
     ...emptyGrant(), status: "active" as const,
     ...settings,
