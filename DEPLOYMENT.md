@@ -44,12 +44,14 @@ Credentials: either run `npx wrangler login` on your machine, or export `CLOUDFL
 - To change the password after it exists: delete the `teacher@dpsrkp.edu.in` row from `teachers` (`npx wrangler d1 execute cybersuraksha --remote --command "DELETE FROM teachers WHERE email='teacher@dpsrkp.edu.in'"`), set `CYBERSURAKSHA_DEMO_TEACHER_PASSWORD`, and make one request.
 - To turn the demo off: delete the secret `CYBERSURAKSHA_DEMO_TEACHER` and, if you want the account gone, delete that row. Existing accounts are not removed automatically.
 
-**About the Sample school demo accounts.** `CYBERSURAKSHA_SAMPLE_SCHOOL=1` (`npx wrangler secret put CYBERSURAKSHA_SAMPLE_SCHOOL` with the value `1`) creates a school called "Sample" with four public logins:
+**About the Sample school demo accounts.** `CYBERSURAKSHA_SAMPLE_SCHOOL=1` (`npx wrangler secret put CYBERSURAKSHA_SAMPLE_SCHOOL` with the value `1`) creates a school called "Sample" with six public logins:
 - Teacher **Udyan**: `udyan@sample.example`, password `Udyan@123`, teaches Class 8A.
 - Teacher **Nilesh**: `nilesh@sample.example`, password `Nilesh@123`, teaches Class 6A.
+- Teacher **Akash Kavi**: `akash@sample.example`, password `Akash@123`, teaches Class 9A.
 - Student **Anshi**: school Sample, class `8A`, roll number `1`, password `Anshi@123` (Udyan's student).
 - Student **Maahi**: school Sample, class `6A`, roll number `1`, password `Maahi@123` (Nilesh's student).
-The teachers are plain teachers (no admin console) and each sees only their own class. Unlike the demo teacher above, the students can sign in, so both sides of the product can be shown. The passwords are public: never put real children's data in this school. The accounts are created on the next request after the secret is set and are never overwritten afterwards; to reset one, delete its row in D1 and make one request. To turn this off, delete the secret and, if you want the accounts gone, delete the "Sample" school (`npx wrangler d1 execute cybersuraksha --remote --command "DELETE FROM schools WHERE slug='sample'"`, which removes its classes, teachers and students with it).
+- Student **Vrushti**: school Sample, class `9A`, roll number `1`, password `Vrushti@123` (Akash Kavi's student).
+The teachers are plain teachers (no admin console) and each sees only their own class. Unlike the demo teacher above, the students can sign in, so both sides of the product can be shown. The passwords are public: never put real children's data in this school. The accounts are created on the next request after the secret is set (accounts added to the list later are created on the first request after the deploy that adds them) and are never overwritten afterwards; to reset one, delete its row in D1 and make one request. To turn this off, delete the secret and, if you want the accounts gone, delete the "Sample" school (`npx wrangler d1 execute cybersuraksha --remote --command "DELETE FROM schools WHERE slug='sample'"`, which removes its classes, teachers and students with it).
 
 **Free plan or Paid?** Try Free first. Move to Workers Paid (about $5/month) if any request fails with a CPU-limit error (1102), if a deploy is refused as too large (the bundle is only about 60 KiB under 3 MiB), or before students log in. Students also require the work listed under *Planned security work* below.
 
@@ -125,7 +127,7 @@ Never commit secrets. Set them per environment.
 | `CYBERSURAKSHA_PBKDF2_ITERATIONS` | Password-hashing work factor, 1,000-100,000. Defaults to **10,000** so a login fits the Workers Free plan's 10 ms CPU limit. Raise it (for example 100,000) on the Workers Paid plan; existing hashes upgrade on each user's next login. | Optional |
 | `CYBERSURAKSHA_DEMO_TEACHER` | Set to `1` to add a **public demo login**: a separate "CyberShiksha Demo School" with a plain teacher (`teacher@dpsrkp.edu.in`, password `Teacher@123`), two demo classes and sample students nobody can sign in as. It never creates a demo admin. | Optional (for showcasing) |
 | `CYBERSURAKSHA_DEMO_TEACHER_PASSWORD` | Different password for the demo teacher. Only read when the demo teacher is first created. | Optional |
-| `CYBERSURAKSHA_SAMPLE_SCHOOL` | Set to `1` to add the **"Sample" school demo accounts**: teachers Udyan (`udyan@sample.example` / `Udyan@123`, Class 8A) and Nilesh (`nilesh@sample.example` / `Nilesh@123`, Class 6A), and students Anshi (8A, roll 1, `Anshi@123`) and Maahi (6A, roll 1, `Maahi@123`) who can really sign in. Always on in development. | Optional (for showcasing) |
+| `CYBERSURAKSHA_SAMPLE_SCHOOL` | Set to `1` to add the **"Sample" school demo accounts**: teachers Udyan (`udyan@sample.example` / `Udyan@123`, Class 8A) Nilesh (`nilesh@sample.example` / `Nilesh@123`, Class 6A) and Akash Kavi (`akash@sample.example` / `Akash@123`, Class 9A), and students Anshi (8A, roll 1, `Anshi@123`), Maahi (6A, roll 1, `Maahi@123`) and Vrushti (9A, roll 1, `Vrushti@123`) who can really sign in. Always on in development. | Optional (for showcasing) |
 | `CYBERSURAKSHA_DEMO_SEED` | Set to `1` to force demo seeding in a production build. Leave unset. | Never in production |
 
 ```bash

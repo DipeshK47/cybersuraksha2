@@ -128,14 +128,16 @@ terminal to stop the server.
 - Roll number: `20`
 - Password: `DPS20SAFE`
 
-### Sample school (Udyan, Nilesh, Anshi, Maahi)
+### Sample school (Udyan, Nilesh, Akash Kavi, Anshi, Maahi, Vrushti)
 
 | Who | Page | Login | Password | Class |
 |-----|------|-------|----------|-------|
 | Udyan (teacher of Anshi) | `/teacher-login` | `udyan@sample.example` | `Udyan@123` | 8A |
 | Nilesh (teacher of Maahi) | `/teacher-login` | `nilesh@sample.example` | `Nilesh@123` | 6A |
+| Akash Kavi (teacher of Vrushti) | `/teacher-login` | `akash@sample.example` | `Akash@123` | 9A |
 | Anshi (student) | `/student-login` | School Sample, class `8A`, roll `1` | `Anshi@123` | 8A |
 | Maahi (student) | `/student-login` | School Sample, class `6A`, roll `1` | `Maahi@123` | 6A |
+| Vrushti (student) | `/student-login` | School Sample, class `9A`, roll `1` | `Vrushti@123` | 9A |
 
 These are always created in development. On the live site they appear only when
 `CYBERSURAKSHA_SAMPLE_SCHOOL=1` is set (see [DEPLOYMENT.md](DEPLOYMENT.md)).
