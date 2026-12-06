@@ -1,6 +1,7 @@
+import { delegatedSchoolManagement } from "../../../lib/access-state";
 import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "../../../../db";
-import { runs, students } from "../../../../db/schema";
+import { runs, schoolAccess, students, studentSessions } from "../../../../db/schema";
 import { getAccessibleStudent, requireTeacher } from "../../../lib/auth";
 import { schoolContent } from "../../../lib/content-access";
 import { writeAudit } from "../../../lib/audit";
@@ -49,6 +50,7 @@ export async function DELETE(
 ) {
   const auth = await requireTeacher(request);
   if (auth instanceof Response) return auth;
+  if (!await delegatedSchoolManagement(auth.schoolId)) return Response.json({ error: "Roster changes are managed by the platform owner." }, { status: 403 });
 
   const { id } = await context.params;
   const studentId = Number(id);
@@ -61,12 +63,19 @@ export async function DELETE(
     return Response.json({ error: "Student not found" }, { status: 404 });
   }
 
-  await getDb()
-    .delete(students)
-    .where(and(eq(students.id, studentId)));
+  const db = getDb();
+  const [managed] = await db.select({ id: schoolAccess.schoolId }).from(schoolAccess).where(eq(schoolAccess.schoolId, auth.schoolId));
+  if (managed) {
+    await db.batch([
+      db.update(students).set({ status: "suspended" }).where(and(eq(students.id, studentId), eq(students.schoolId, auth.schoolId))),
+      db.delete(studentSessions).where(eq(studentSessions.studentId, studentId)),
+    ]);
+  } else {
+    await db.delete(students).where(and(eq(students.id, studentId), eq(students.schoolId, auth.schoolId)));
+  }
   await writeAudit({
     actorTeacherId: auth.id,
-    action: "student.remove",
+    action: managed ? "student.suspend" : "student.remove",
     targetType: "student",
     targetId: studentId,
     metadata: { name: student.name, className: student.className },

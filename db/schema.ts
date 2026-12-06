@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  check,
   index,
   integer,
   real,
@@ -40,6 +41,7 @@ export const teachers = sqliteTable(
     name: text("name").notNull(),
     email: text("email").notNull(),
     passwordHash: text("password_hash").notNull(),
+    passwordSetupRequired: integer("password_setup_required", { mode: "boolean" }).notNull().default(false),
     role: text("role", { enum: ["teacher", "school_admin"] })
       .notNull()
       .default("teacher"),
@@ -184,9 +186,10 @@ export const students = sqliteTable(
     className: text("class_name").notNull(),
     rollNo: text("roll_no").notNull(),
     name: text("name").notNull(),
-    // PBKDF2 hash of the student's access code. The plaintext code is shown to
-    // the teacher only once (on the printed slip) and never stored.
+    status: text("status", { enum: ["active", "suspended"] }).notNull().default("active"),
     passwordHash: text("password_hash").notNull(),
+    passwordSetupRequired: integer("password_setup_required", { mode: "boolean" }).notNull().default(false),
+    contactEmail: text("contact_email"),
     createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   },
   (table) => [
@@ -542,3 +545,103 @@ export const assignmentSubmissions = sqliteTable("assignment_submissions", {
   gradedAt: integer("graded_at"),
   gradedBy: integer("graded_by").references(() => teachers.id, { onDelete: "set null" }),
 }, t => [uniqueIndex("submission_assignment_student_idx").on(t.assignmentId, t.studentId)]);
+
+export const schoolAccess = sqliteTable("school_access", {
+  schoolId: integer("school_id").primaryKey().references(() => schools.id, { onDelete: "cascade" }),
+  requestId: integer("request_id").unique().references(() => schoolRequests.id, { onDelete: "set null" }),
+  status: text("status", { enum: ["draft", "active", "suspended", "archived"] }).notNull().default("draft"),
+  campus: text("campus").notNull().default(""),
+  contactName: text("contact_name").notNull().default(""),
+  contactEmail: text("contact_email").notNull().default(""),
+  academicYear: text("academic_year").notNull().default(""),
+  notes: text("notes").notNull().default(""),
+  grades: text("grades").notNull().default("[]"),
+  subjects: text("subjects").notNull().default("[]"),
+  moduleGrants: text("module_grants").notNull().default("{}"),
+  studentLimit: integer("student_limit"),
+  teacherLimit: integer("teacher_limit"),
+  sectionLimit: integer("section_limit"),
+  startsAt: integer("starts_at"),
+  endsAt: integer("ends_at"),
+  delegated: integer("delegated", { mode: "boolean" }).notNull().default(true),
+  revision: integer("revision").notNull().default(0),
+});
+
+export const ownerAudit = sqliteTable("owner_audit", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  owner: text("owner").notNull(),
+  action: text("action").notNull(),
+  schoolId: integer("school_id").references(() => schools.id, { onDelete: "set null" }),
+  target: text("target"),
+  metadata: text("metadata").notNull().default("{}"),
+  createdAt: integer("created_at").notNull(),
+}, table => [index("owner_audit_school_idx").on(table.schoolId, table.id)]);
+
+export const ownerRequestReview = sqliteTable("owner_request_review", {
+  requestId: integer("request_id").primaryKey().references(() => schoolRequests.id, { onDelete: "cascade" }),
+  status: text("status", { enum: ["contacted", "approved", "declined"] }).notNull(),
+  notes: text("notes").notNull().default(""),
+});
+
+export const accessTemplates = sqliteTable("access_templates", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull().unique(),
+  configuration: text("configuration").notNull(),
+});
+
+export const individualCustomers = sqliteTable("individual_customers", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  studentId: integer("student_id").unique().references(() => students.id, { onDelete: "restrict" }),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  status: text("status", { enum: ["draft", "active", "suspended", "archived"] }).notNull().default("draft"),
+  grades: text("grades").notNull().default("[]"),
+  subjects: text("subjects").notNull().default("[]"),
+  moduleGrants: text("module_grants").notNull().default("{}"),
+  startsAt: integer("starts_at"),
+  endsAt: integer("ends_at"),
+  activationHash: text("activation_hash").unique(),
+  activationExpiresAt: integer("activation_expires_at"),
+  revision: integer("revision").notNull().default(0),
+});
+
+export const ownerAuthSessions = sqliteTable("owner_auth_sessions", {
+  tokenHash: text("token_hash").primaryKey(),
+  credentialsId: text("credentials_id").notNull(),
+  kind: text("kind", { enum: ["challenge", "session"] }).notNull(),
+  expiresAt: integer("expires_at").notNull(),
+}, table => [index("owner_auth_sessions_expiry_idx").on(table.expiresAt)]);
+
+export const ownerAuthLimits = sqliteTable("owner_auth_limits", {
+  bucket: text("bucket").primaryKey(),
+  resetAt: integer("reset_at").notNull(),
+  attempts: integer("attempts").notNull(),
+});
+
+export const ownerAuthenticatorUse = sqliteTable("owner_authenticator_use", {
+  credentialsId: text("credentials_id").primaryKey(),
+  counter: integer("counter").notNull(),
+});
+
+
+export const schoolAccountActivations = sqliteTable("school_account_activations", {
+  id: text("id").primaryKey(),
+  schoolId: integer("school_id").notNull().references(() => schools.id, { onDelete: "cascade" }),
+  teacherId: integer("teacher_id").references(() => teachers.id, { onDelete: "cascade" }),
+  studentId: integer("student_id").references(() => students.id, { onDelete: "cascade" }),
+  recipientEmail: text("recipient_email").notNull(),
+  purpose: text("purpose", { enum: ["activate", "reset"] }).notNull(),
+  createdAt: integer("created_at").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+  usedAt: integer("used_at"),
+  revokedAt: integer("revoked_at"),
+  nextAttemptAt: integer("next_attempt_at").notNull(),
+  attempts: integer("attempts").notNull().default(0),
+  lease: text("lease"),
+  sentAt: integer("sent_at"),
+}, table => [
+  check("school_activation_one_account", sql`(${table.teacherId} IS NULL) <> (${table.studentId} IS NULL)`),
+  index("school_activation_delivery_idx").on(table.nextAttemptAt).where(sql`${table.sentAt} IS NULL AND ${table.usedAt} IS NULL AND ${table.revokedAt} IS NULL`),
+  index("school_activation_teacher_idx").on(table.teacherId, table.createdAt),
+  index("school_activation_student_idx").on(table.studentId, table.createdAt),
+]);

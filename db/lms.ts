@@ -46,8 +46,10 @@ export async function studentAssignments(studentId: number) {
 }
 
 export async function assignmentReport(assignment: typeof assignments.$inferSelect) {
-  const rows = await getDb().select({ id: students.id, name: students.name, rollNo: students.rollNo, className: students.className })
-    .from(assignmentStudents).innerJoin(students, eq(students.id, assignmentStudents.studentId)).where(and(eq(assignmentStudents.assignmentId, assignment.id), eq(students.schoolId, assignment.schoolId), eq(students.classId, assignment.classId)));
+  const rows = await getDb().select({ id: students.id, name: students.name, rollNo: students.rollNo, className: classes.name })
+    .from(assignmentStudents).innerJoin(students, eq(students.id, assignmentStudents.studentId))
+    .innerJoin(classes, eq(classes.id, assignment.classId))
+    .where(and(eq(assignmentStudents.assignmentId, assignment.id), eq(students.schoolId, assignment.schoolId)));
   const history = await getDb().select({ attempt: learningAttempts }).from(learningAttempts).innerJoin(assignmentStudents, eq(learningAttempts.studentId, assignmentStudents.studentId)).where(eq(assignmentStudents.assignmentId, assignment.id));
   const attempts = history.map(row => row.attempt);
   const submissions = await getDb().select().from(assignmentSubmissions).where(eq(assignmentSubmissions.assignmentId, assignment.id));
@@ -63,7 +65,7 @@ export async function publishAssignment(assignment: typeof assignments.$inferSel
     eq(assignments.classId, assignment.classId), eq(assignments.moduleIds, assignment.moduleIds), eq(assignments.questions, assignment.questions),
     eq(assignments.title, assignment.title), eq(assignments.instructions, assignment.instructions), eq(assignments.totalMarks, assignment.totalMarks), eq(assignments.dueAt, assignment.dueAt))).returning();
   const recipients = db.insert(assignmentStudents).select(db.select({ assignmentId: sql<number>`${assignments.id}`.as("assignmentId"), studentId: students.id, readAt: sql<number | null>`NULL`.as("readAt") })
-    .from(assignments).innerJoin(students, and(eq(students.classId, assignments.classId), eq(students.schoolId, assignments.schoolId)))
+    .from(assignments).innerJoin(students, and(eq(students.classId, assignments.classId), eq(students.schoolId, assignments.schoolId), eq(students.status, "active")))
     .where(and(eq(assignments.id, assignment.id), eq(assignments.publishedAt, now)))).onConflictDoNothing();
   const [published] = await db.batch([publish, recipients]);
   return published.length > 0;

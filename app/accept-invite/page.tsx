@@ -76,7 +76,8 @@ function AcceptInviteForm() {
         <input
           autoComplete="new-password"
           id="invite-password"
-          minLength={8}
+          minLength={15}
+          maxLength={128}
           name="password"
           required
           type="password"
@@ -85,7 +86,8 @@ function AcceptInviteForm() {
         <input
           autoComplete="new-password"
           id="invite-confirm"
-          minLength={8}
+          minLength={15}
+          maxLength={128}
           name="confirmPassword"
           required
           type="password"

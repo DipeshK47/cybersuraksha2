@@ -109,17 +109,18 @@ export async function getAccessibleStudent(
 }
 
 /** The teacher's student scope as a SQL subquery; see `scopedClassIdsQuery`. */
-export function scopedStudentIdsQuery(teacher: SessionTeacher) {
+export function scopedStudentIdsQuery(teacher: SessionTeacher, activeOnly = false) {
   return getDb()
     .select({ id: students.id })
     .from(students)
-    .where(and(eq(students.schoolId, teacher.schoolId), inArray(students.classId, scopedClassIdsQuery(teacher))));
+    .where(and(eq(students.schoolId, teacher.schoolId), inArray(students.classId, scopedClassIdsQuery(teacher)), activeOnly ? eq(students.status, "active") : undefined));
 }
 
 /** All student ids the teacher may see (used to scope roster / analytics). */
 export async function scopedStudentIds(
   teacher: SessionTeacher,
+  activeOnly = false,
 ): Promise<number[]> {
-  const rows = await scopedStudentIdsQuery(teacher);
+  const rows = await scopedStudentIdsQuery(teacher, activeOnly);
   return rows.map((row) => row.id);
 }

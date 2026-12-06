@@ -15,7 +15,8 @@
     "db:generate": "drizzle-kit generate",
     "typecheck": "tsc --noEmit",
     "test:backend": "node --test tests/school-backend.test.mjs tests/school-migration.test.mjs tests/assessment.test.mjs tests/lms-summary.test.mjs",
-    "smoke": "node scripts/smoke-test.mjs"
+    "smoke": "node scripts/smoke-test.mjs",
+    "owner:setup": "node scripts/setup-owner.mjs"
   },
   "dependencies": {
     "@rive-app/canvas": "^2.42.1",

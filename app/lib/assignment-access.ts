@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { getDb } from "../../db";
-import { assignments, assignmentStudents } from "../../db/schema";
+import { assignments, assignmentStudents, classes } from "../../db/schema";
 import { requireTeacher, scopedClassIdsQuery } from "./auth";
 import { requireStudent } from "./student-session";
 import { schoolContent, studentContent } from "./content-access";
@@ -39,5 +39,7 @@ export async function studentAssignment(request: Request, id: number) {
 
 export async function schoolAssignmentAvailable(assignment: typeof assignments.$inferSelect) {
   const access = await schoolContent(assignment.schoolId);
-  return assignmentAvailable(assignment, access);
+  const [classroom] = await getDb().select({ grade: classes.grade }).from(classes)
+    .where(and(eq(classes.id, assignment.classId), eq(classes.schoolId, assignment.schoolId)));
+  return Boolean(classroom && assignmentAvailable(assignment, { ...access, grades: access.grades.filter(grade => grade === classroom.grade) }));
 }

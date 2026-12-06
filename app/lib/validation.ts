@@ -77,10 +77,11 @@ export const registerSchoolSchema = z.object({
 export const acceptInviteSchema = z.object({
   token: z.string().min(10).max(200),
   name: z.string().trim().min(2).max(120),
-  password: z.string().min(8).max(200),
+  password: z.string().min(15).max(128),
 });
 
 export const inviteSchema = z.object({
+  name: z.string().trim().min(2).max(120),
   email,
   role: z.enum(["teacher", "school_admin"]).optional(),
 });
@@ -96,8 +97,9 @@ export const createStudentsSchema = z.object({
   students: z
     .array(
       z.object({
-        rollNo: z.string().trim().min(1).max(20).optional(),
-        name: z.string().trim().min(1).max(120).optional(),
+        rollNo: z.string().trim().min(1).max(20),
+        name: z.string().trim().min(1).max(120),
+        email,
       }),
     )
     .min(1)

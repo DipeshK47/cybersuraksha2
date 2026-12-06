@@ -17,11 +17,10 @@ export default async function CyberLessonRoute({
 
   if (!lesson) notFound();
 
-  const defaultGrade = lesson.grades[0] ?? 3;
   const requestedGrade =
     typeof query.grade === "string"
-      ? Number.parseInt(query.grade, 10)
-      : defaultGrade;
+      ? Number(query.grade)
+      : undefined;
   const { student: session, role, grade } = await requireModulePage(lesson.id, requestedGrade);
   const studentId = session ? String(session.student.id) : undefined;
   const className = session?.student.className;

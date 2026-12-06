@@ -1,7 +1,6 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { Copy, ShieldCheck } from "lucide-react";
 import { SchoolCurriculum } from "../../components/lms/SchoolCurriculum";
 import { TeacherHeader } from "../../components/TeacherHeader";
 import { getJson, readJson } from "../../lib/read-json";
@@ -20,6 +19,8 @@ type Teacher = {
   email: string;
   role: "teacher" | "school_admin";
   status: "pending" | "active" | "suspended";
+  passwordSetupRequired: boolean;
+  delivery?: string;
 };
 
 type SchoolClass = { id: number; grade: number; section: string; name: string };
@@ -62,7 +63,6 @@ export default function AdminPage() {
   const [allowed, setAllowed] = useState(true);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState("");
-  const [inviteLink, setInviteLink] = useState("");
 
   const [assignTeacherId, setAssignTeacherId] = useState("");
   const [assignedIds, setAssignedIds] = useState<number[]>([]);
@@ -116,26 +116,32 @@ export default function AdminPage() {
   async function sendInvite(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setStatus("");
-    setInviteLink("");
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
     const response = await fetch("/api/admin/invites", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email: form.get("email"), role: form.get("role") }),
+      body: JSON.stringify({ name: form.get("name"), email: form.get("email"), role: form.get("role") }),
     });
     const payload = await readJson<{
-      invite?: { acceptUrl: string; email: string };
+      teacher?: { email: string };
       error?: string;
     }>(response);
-    if (!response.ok || !payload.invite) {
+    if (!response.ok || !payload.teacher) {
       setStatus(payload.error ?? "Unable to create that invite.");
       return;
     }
-    setInviteLink(payload.invite.acceptUrl);
-    setStatus(`Invite ready for ${payload.invite.email}. Send them this link.`);
+    setStatus(`Activation email queued for ${payload.teacher.email}.`);
     formElement.reset();
     await load();
+  }
+
+  async function sendPasswordEmail(teacher: Teacher) {
+    if (!teacher.passwordSetupRequired && !window.confirm(`Sign ${teacher.name} out and email a password link?`)) return;
+    const response = await fetch(`/api/admin/teachers/${teacher.id}/reset`, { method: "POST" });
+    const payload = await readJson<{ error?: string }>(response);
+    setStatus(response.ok ? "Password email queued." : payload.error ?? "Could not queue the email.");
+    if (response.ok) await load();
   }
 
   async function changeStatus(teacher: Teacher, action: StatusAction) {
@@ -253,8 +259,10 @@ export default function AdminPage() {
         <SchoolCurriculum />
 
         <section className="teacherPanel">
-          <h2>Invite a teacher</h2>
+          <h2>Add staff</h2>
           <form method="post" onSubmit={sendInvite}>
+            <label htmlFor="invite-name">Name</label>
+            <input id="invite-name" name="name" required minLength={2} maxLength={120} />
             <label htmlFor="invite-email">Work email</label>
             <input id="invite-email" name="email" required type="email" />
             <label htmlFor="invite-role">Role</label>
@@ -263,25 +271,10 @@ export default function AdminPage() {
               <option value="school_admin">School admin</option>
             </select>
             <button className="teacherPrimary" type="submit">
-              Create invite link
+              Create account
             </button>
           </form>
-          {inviteLink ? (
-            <div className="inviteLink" aria-live="polite">
-              <p>
-                <ShieldCheck aria-hidden="true" /> This link is shown once and
-                cannot be recovered later.
-              </p>
-              <code>{inviteLink}</code>
-              <button
-                className="teacherSecondary"
-                onClick={() => void navigator.clipboard?.writeText(inviteLink)}
-                type="button"
-              >
-                <Copy aria-hidden="true" /> Copy link
-              </button>
-            </div>
-          ) : null}
+
         </section>
 
         <section className="teacherPanel">
@@ -314,10 +307,13 @@ export default function AdminPage() {
                       <td>
                         {teacher.role === "school_admin" ? "School admin" : "Teacher"}
                       </td>
-                      <td>{teacher.status}</td>
+                      <td>{teacher.status}{teacher.delivery && <small> · Email: {teacher.delivery}</small>}</td>
                       <td>
                         <div className="tableActions">
-                          {actionsFor(teacher.status).map((action) => (
+                          {teacher.status !== "suspended" && <button type="button" onClick={() => void sendPasswordEmail(teacher)}>
+                            {teacher.passwordSetupRequired ? "Resend email" : "Reset password"}
+                          </button>}
+                          {(teacher.status === "pending" && teacher.passwordSetupRequired ? ["suspend"] as const : actionsFor(teacher.status)).map((action) => (
                             <button
                               className={action === "suspend" ? "danger" : ""}
                               key={action}

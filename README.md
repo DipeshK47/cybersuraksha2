@@ -148,9 +148,10 @@ are **only seeded in development** — see "Demo data vs real data" below.
 ### School admin console
 
 Sign in with the demo school admin account and open **Admin** in the
-teacher navigation (`/teach/admin`) to invite teachers, approve or suspend
-accounts, create classes, and choose which classes each teacher can see. An
-invite produces a one-time `/accept-invite?token=…` link, shown once.
+teacher navigation (`/teach/admin`) to add staff, suspend accounts, create
+classes, and choose which classes each teacher can see. New staff and students
+receive a one-time link to set their password when email sending is configured.
+See [school account email setup](docs/OWNER_DASHBOARD.md#school-account-email).
 
 ### Demo data vs real data
 

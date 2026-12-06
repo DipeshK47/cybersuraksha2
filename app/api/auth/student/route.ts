@@ -1,3 +1,4 @@
+import { schoolCanSignIn } from "../../../lib/access-state";
 import { destroySession } from "../../../lib/session";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "../../../../db";
@@ -58,17 +59,24 @@ export async function POST(request: Request) {
       ),
     )
     .limit(1);
-  if (!student) return invalid;
+  if (!student || student.passwordSetupRequired) return invalid;
 
   const ok = await verifyPassword(password, student.passwordHash);
   if (!ok) return invalid;
 
-  // After the work factor is raised, upgrade this account's hash on its next login.
-  if (needsRehash(student.passwordHash)) {
-    await db.update(students).set({ passwordHash: await hashPassword(password) }).where(eq(students.id, student.id));
+  if (student.status !== "active" || !await schoolCanSignIn(schoolRow.id)) return Response.json({ error: "Learning access is paused. Contact your school administrator." }, { status: 403 });
+
+  let expectedHash = student.passwordHash;
+  if (needsRehash(expectedHash)) {
+    const upgraded = await hashPassword(password);
+    const [updated] = await getDb().update(students).set({ passwordHash: upgraded }).where(and(
+      eq(students.id, student.id), eq(students.passwordHash, expectedHash), eq(students.passwordSetupRequired, false),
+    )).returning({ id: students.id });
+    if (updated) expectedHash = upgraded;
   }
 
-  const cookie = await createStudentSession(request, student.id);
+  const cookie = await createStudentSession(request, student.id, expectedHash);
+  if (!cookie) return invalid;
   const headers = new Headers();
   headers.append("Set-Cookie", cookie);
   headers.append("Set-Cookie", await destroySession(request));

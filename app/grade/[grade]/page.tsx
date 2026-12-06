@@ -1,5 +1,5 @@
+import { visibleModule, visibleSubject } from "../../lib/visible-curriculum";
 import { requireGradePage } from "../../lib/content-page";
-import { permitsSubject } from "../../lib/content-policy";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -70,7 +70,7 @@ export default async function GradePage({
       : "?role=teacher";
   const context = await requireGradePage(Number(gradeParam));
   const sourceGrade = getGradeCurriculum(Number(gradeParam));
-  const grade = sourceGrade ? { ...sourceGrade, modules: sourceGrade.modules.filter(m => context.access.subjects.includes(m.strand)), subjects: sourceGrade.subjects?.filter(subject => permitsSubject(context.access, subject)) } : undefined;
+  const grade = sourceGrade ? { ...sourceGrade, modules: sourceGrade.modules.filter(m => visibleModule(context.access, sourceGrade.grade, m)), subjects: sourceGrade.subjects?.filter(subject => visibleSubject(context.access, sourceGrade.grade, subject)).map(subject => ({ ...subject, modules: subject.modules?.filter(module => visibleModule(context.access, sourceGrade.grade, module)) })) } : undefined;
 
   if (!grade) {
     return (

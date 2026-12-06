@@ -1,9 +1,10 @@
+import { capacityError, delegatedSchoolManagement } from "../../../lib/access-state";
 import { desc, eq } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { invites } from "../../../../db/schema";
 import { requireRole } from "../../../lib/auth";
 import { writeAudit } from "../../../lib/audit";
-import { createInvite } from "../../../lib/invites";
+import { AccountActivationError, createSchoolTeacher, isSchoolAccountDeliveryLocked } from "../../../lib/school-account-activation";
 import { inviteSchema, parseJson } from "../../../lib/validation";
 
 /** List invites issued for the admin's school (no token material exposed). */
@@ -27,45 +28,22 @@ export async function GET(request: Request) {
   return Response.json({ invites: rows });
 }
 
-/** Issue a new invite. Returns the one-time accept link. */
+/** Create a pending staff account and queue its activation email. */
 export async function POST(request: Request) {
   const auth = await requireRole(request, "school_admin");
   if (auth instanceof Response) return auth;
-
+  if (!await delegatedSchoolManagement(auth.schoolId)) return Response.json({ error: "Roster changes are managed by the platform owner." }, { status: 403 });
+  if (await isSchoolAccountDeliveryLocked(auth.schoolId)) return Response.json({ error: "School access is paused." }, { status: 409 });
   const parsed = await parseJson(request, inviteSchema);
   if (parsed.error) return parsed.error;
-
-  const result = await createInvite({
-    schoolId: auth.schoolId,
-    email: parsed.data.email,
-    role: parsed.data.role ?? "teacher",
-    invitedByTeacherId: auth.id,
-  });
-  if (result.error || !result.invite) {
-    return Response.json({ error: result.error }, { status: result.status ?? 400 });
+  try {
+    const teacher = await createSchoolTeacher({ schoolId: auth.schoolId, ...parsed.data, role: parsed.data.role ?? "teacher" });
+    await writeAudit({ actorTeacherId: auth.id, action: "teacher.create", targetType: "teacher", targetId: teacher.id, metadata: { role: teacher.role } });
+    return Response.json({ teacher, activation: "queued" }, { status: 201 });
+  } catch (error) {
+    if (error instanceof AccountActivationError) return Response.json({ error: error.message }, { status: error.status });
+    const capacity = capacityError(error);
+    if (capacity) return capacity;
+    throw error;
   }
-
-  await writeAudit({
-    actorTeacherId: auth.id,
-    action: "teacher.invite",
-    targetType: "invite",
-    targetId: result.invite.id,
-    metadata: { email: result.invite.email, role: result.invite.role },
-  });
-
-  const origin = new URL(request.url).origin;
-  return Response.json(
-    {
-      invite: {
-        id: result.invite.id,
-        email: result.invite.email,
-        role: result.invite.role,
-        expiresAt: result.invite.expiresAt,
-        // One-time link — surface to the admin now; it is not recoverable later.
-        acceptUrl: `${origin}/accept-invite?token=${result.invite.token}`,
-        token: result.invite.token,
-      },
-    },
-    { status: 201 },
-  );
 }

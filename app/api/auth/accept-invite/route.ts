@@ -18,11 +18,12 @@ export async function POST(request: Request) {
   if (parsed.error) return parsed.error;
 
   const result = await acceptInvite(parsed.data);
-  if (result.error || !result.teacherId) {
+  if (result.error || !result.teacherId || !result.passwordHash) {
     return Response.json({ error: result.error }, { status: result.status ?? 400 });
   }
 
-  const cookie = await createSession(request, result.teacherId);
+  const cookie = await createSession(request, result.teacherId, result.passwordHash);
+  if (!cookie) return Response.json({ error: "Sign in to continue." }, { status: 409 });
   const headers = new Headers();
   headers.append("Set-Cookie", cookie);
   headers.append("Set-Cookie", await destroyStudentSession(request));

@@ -4,6 +4,12 @@ import studentSessions from "../drizzle/0001_student_sessions.sql?raw";
 import assessment from "../drizzle/0002_keen_zaladane.sql?raw";
 import lms from "../drizzle/0003_aspiring_hiroim.sql?raw";
 import schoolLms from "../drizzle/0004_icy_toro.sql?raw";
+import ownerDashboard from "../drizzle/0005_owner_dashboard.sql?raw";
+import ownerCapacity from "../drizzle/0006_owner_capacity.sql?raw";
+import ownerAuthenticator from "../drizzle/0007_owner_authenticator.sql?raw";
+import schoolAccountActivation from "../drizzle/0008_school_account_activation.sql?raw";
+import { playableModules } from "../app/data/module-registry";
+import { availableSchoolGrades, schoolSubjects } from "../app/lib/content-policy";
 
 /**
  * In-app D1 migrator.
@@ -24,6 +30,10 @@ const MIGRATIONS: Array<{ tag: string; sql: string }> = [
   { tag: "0002_keen_zaladane", sql: assessment },
   { tag: "0003_aspiring_hiroim", sql: lms },
   { tag: "0004_icy_toro", sql: schoolLms },
+  { tag: "0005_owner_dashboard", sql: ownerDashboard },
+  { tag: "0006_owner_capacity", sql: ownerCapacity },
+  { tag: "0007_owner_authenticator", sql: ownerAuthenticator },
+  { tag: "0008_school_account_activation", sql: schoolAccountActivation },
 ];
 
 let migrationPromise: Promise<void> | null = null;
@@ -71,11 +81,39 @@ async function runMigrations(): Promise<void> {
       .map(makeIdempotent);
 
     const batch = statements.map((statement) => db.prepare(statement));
+    if (migration.tag === "0005_owner_dashboard") {
+      batch.push(db.prepare(`
+        WITH catalog AS (
+          SELECT json_extract(module.value, '$.id') AS id, json_extract(module.value, '$.strand') AS strand, grades.value AS grade
+          FROM json_each(?) AS module JOIN json_each(module.value, '$.grades') AS grades
+        ), existing AS (
+          SELECT schools.id,
+            (SELECT json_group_array(value) FROM json_each(?) WHERE settings.grades IS NULL
+              OR value IN (SELECT value FROM json_each(settings.grades))) AS grades,
+            COALESCE(settings.subjects, ?) AS subjects
+          FROM schools LEFT JOIN school_settings AS settings ON settings.school_id = schools.id
+        )
+        INSERT OR IGNORE INTO school_access (school_id, status, grades, subjects, module_grants)
+        SELECT existing.id, 'active', existing.grades, existing.subjects, (
+          SELECT json_group_object(g.value, json((
+            SELECT json_group_array(id) FROM catalog
+            WHERE catalog.grade = g.value AND strand IN (SELECT value FROM json_each(existing.subjects))
+          ))) FROM json_each(existing.grades) AS g
+        ) FROM existing
+        WHERE NOT EXISTS (SELECT 1 FROM _migrations WHERE tag = '0005_owner_dashboard')
+      `).bind(JSON.stringify(playableModules), JSON.stringify(availableSchoolGrades), JSON.stringify(schoolSubjects)));
+    }
     batch.push(
       db
         .prepare("INSERT OR IGNORE INTO _migrations (tag) VALUES (?)")
         .bind(migration.tag),
     );
-    await db.batch(batch);
+    try {
+      await db.batch(batch);
+    } catch (error) {
+      // Another isolate can commit an ALTER TABLE after this isolate reads the migration list.
+      const committed = await db.prepare("SELECT tag FROM _migrations WHERE tag = ?").bind(migration.tag).first();
+      if (!committed) throw error;
+    }
   }
 }

@@ -1,3 +1,5 @@
+import { visibleModule, visibleSubject } from "../../../lib/visible-curriculum";
+import { notFound } from "next/navigation";
 import { requireGradePage } from "../../../lib/content-page";
 import Link from "next/link";
 import {
@@ -45,7 +47,7 @@ export default async function SubjectPage({
 }) {
   const { grade: gradeParam, subject: subjectParam } = await params;
   const query = await searchParams;
-  const { role } = await requireGradePage(Number(gradeParam));
+  const { role, access } = await requireGradePage(Number(gradeParam));
   const studentId =
     typeof query.studentId === "string" ? query.studentId : undefined;
   const className =
@@ -59,9 +61,9 @@ export default async function SubjectPage({
 
   const gradeNumber = Number.parseInt(gradeParam, 10);
   const grade = getGradeCurriculum(gradeNumber);
-  const subject = getGradeSubject(gradeNumber, subjectParam);
-
-  await requireGradePage(gradeNumber, subject);
+  const source = getGradeSubject(gradeNumber, subjectParam);
+  if (source && !visibleSubject(access, gradeNumber, source)) notFound();
+  const subject = source ? { ...source, modules: source.modules?.filter(module => visibleModule(access, gradeNumber, module)) } : undefined;
 
   if (!grade || !subject) {
     return (

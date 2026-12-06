@@ -15,7 +15,7 @@ async function json(path,session,method='GET',body){const r=await request(path,s
 test('LMS publication, notifications, prior work, latest scores, retries and access scope',async()=>{
   assert.equal((await request('/api/lms/assignments')).status,401);
   assert.equal((await request('/api/lms/inbox')).status,401);
-  const teacher=cookie(await request('/api/auth/teacher',null,'POST',{email:'teacher@dpsrkp.edu.in',password:'Teacher@123'}));
+  const teacher=cookie(await request('/api/auth/teacher',null,'POST',{email:'admin@dpsrkp.edu.in',password:'Admin@123'}));
   const student=cookie(await request('/api/auth/student',null,'POST',{school:'dps-rkp',className:'7A',rollNo:'20',password:'DPS20SAFE'}));
   const library=await json('/api/lms/assignments',teacher);
   // Classes 6-10 chapter lists live in per-class folders that plain Node cannot
@@ -24,13 +24,15 @@ test('LMS publication, notifications, prior work, latest scores, retries and acc
   const libraryIds=library.modules.map(m=>m.id);
   assert.equal(new Set(libraryIds).size,libraryIds.length,'each chapter is listed once');
   for(const mission of [...newMissions,...class11Missions,...class12Missions]) assert.ok(libraryIds.includes(mission.id),`${mission.id} is assignable`);
+  let outsideClass;
   for(const grade of [6,7,8,9,10,11,12]) {
     const chapters=library.modules.filter(m=>m.grades.includes(grade));
     assert.equal(chapters.length,32,`available chapters for Class ${grade}`);
     for(const strand of new Set(chapters.map(m=>m.strand))) assert.equal(chapters.filter(m=>m.strand===strand).length,8);
     if(grade===7) continue;
     const {class:section}=await json('/api/admin/classes',teacher,'POST',{grade,section:'Q'+randomUUID().slice(0,3)});
-    assert.equal((await request('/api/lms/assignments',teacher,'POST',{title:`Class ${grade} chapter check`,classId:section.id,moduleIds:[chapters[0].id],dueAt:Date.now()+86400000,totalMarks:20})).status,201);
+    const { assignment: sample } = await json('/api/lms/assignments',teacher,'POST',{title:`Class ${grade} chapter check`,classId:section.id,moduleIds:[chapters[0].id],dueAt:Date.now()+86400000,totalMarks:20});
+    if (grade === 6) outsideClass = sample.id;
     const wrongBand=library.modules.find(m=>!m.grades.includes(grade));
     assert.equal((await request('/api/lms/assignments',teacher,'POST',{title:'Wrong band',classId:section.id,moduleIds:[wrongBand.id],dueAt:Date.now()+86400000,totalMarks:20})).status,400);
   }
@@ -75,9 +77,7 @@ test('LMS publication, notifications, prior work, latest scores, retries and acc
   assert.ok(report.events.some(e=>JSON.parse(e.payload).retry===true));
   const other=cookie(await request('/api/auth/student',null,'POST',{school:'dps-rkp',className:'8B',rollNo:'31',password:'DPS31SAFE'}));
   assert.equal((await request('/api/lms/inbox',other,'PATCH',{assignmentId:assignment.id})).status,404);
-  const {invite}=await json('/api/admin/invites',teacher,'POST',{email:`lms-scope-${Date.now()}@example.test`,role:'teacher'});
-  const restricted=cookie(await request('/api/auth/accept-invite',null,'POST',{token:invite.token,name:'LMS scope test',password:'ScopeTest@123'}));
-  assert.equal((await json('/api/lms/assignments',restricted)).classes.length,0);
-  assert.equal((await request(`/api/lms/assignments/${assignment.id}`,restricted)).status,404);
-  assert.equal((await request(`/api/lms/students/${learner.id}`,restricted)).status,404);
+  const restricted=cookie(await request('/api/auth/teacher',null,'POST',{email:'teacher@dpsrkp.edu.in',password:'Teacher@123'}));
+  assert.ok((await json('/api/lms/assignments',restricted)).classes.every(section => ['7A','8B'].includes(section.name)));
+  assert.equal((await request(`/api/lms/assignments/${outsideClass}`,restricted)).status,404);
 });

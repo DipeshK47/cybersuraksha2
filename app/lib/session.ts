@@ -1,7 +1,8 @@
-import { eq, lt } from "drizzle-orm";
+import { eq, lt, sql } from "drizzle-orm";
 import { getDb } from "../../db";
 import { ensureMigrated } from "../../db/migrate";
 import { sessions, teachers } from "../../db/schema";
+import { schoolCanSignIn } from "./access-state";
 import { randomToken, sha256Hex } from "./tokens";
 
 export { SESSION_COOKIE } from "./cookie-names";
@@ -57,21 +58,19 @@ function buildSessionCookie(
 export async function createSession(
   request: Request,
   teacherId: number,
-): Promise<string> {
+  passwordHash?: string,
+): Promise<string | null> {
   await ensureMigrated();
   const db = getDb();
   const token = randomToken();
   const tokenHash = await sha256Hex(token);
   const expiresAt = Date.now() + SESSION_TTL_MS;
 
-  await db.insert(sessions).values({
-    id: crypto.randomUUID(),
-    teacherId,
-    tokenHash,
-    expiresAt,
-    ip: request.headers.get("cf-connecting-ip"),
-    userAgent: request.headers.get("user-agent"),
-  });
+  const row = await db.run(sql`INSERT INTO sessions (id, teacher_id, token_hash, expires_at, ip, user_agent)
+    SELECT ${crypto.randomUUID()}, id, ${tokenHash}, ${expiresAt}, ${request.headers.get("cf-connecting-ip")}, ${request.headers.get("user-agent")}
+    FROM teachers WHERE id = ${teacherId} AND status = 'active' AND password_setup_required = 0
+    AND (${passwordHash ?? null} IS NULL OR password_hash = ${passwordHash ?? null})`);
+  if (!row.meta.changes) return null;
 
   return buildSessionCookie(request, token, Math.floor(SESSION_TTL_MS / 1000));
 }
@@ -104,6 +103,7 @@ export async function getSessionFromCookieHeader(
     .select({
       sessionId: sessions.id,
       expiresAt: sessions.expiresAt,
+      passwordSetupRequired: teachers.passwordSetupRequired,
       teacher: {
         id: teachers.id,
         schoolId: teachers.schoolId,
@@ -123,7 +123,7 @@ export async function getSessionFromCookieHeader(
     await db.delete(sessions).where(eq(sessions.id, row.sessionId));
     return null;
   }
-  if (row.teacher.status !== "active") return null;
+  if (row.passwordSetupRequired || row.teacher.status !== "active" || !await schoolCanSignIn(row.teacher.schoolId)) return null;
 
   return { sessionId: row.sessionId, teacher: row.teacher };
 }

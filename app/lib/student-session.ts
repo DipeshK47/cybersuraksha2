@@ -1,7 +1,8 @@
-import { eq, lt } from "drizzle-orm";
+import { eq, lt, sql } from "drizzle-orm";
 import { getDb } from "../../db";
 import { ensureMigrated } from "../../db/migrate";
 import { studentSessions, students } from "../../db/schema";
+import { schoolCanSignIn, standaloneCanSignIn } from "./access-state";
 import { randomToken, sha256Hex } from "./tokens";
 
 /**
@@ -44,21 +45,19 @@ function readCookie(header: string | null, name: string): string | null {
 export async function createStudentSession(
   request: Request,
   studentId: number,
-): Promise<string> {
+  passwordHash?: string,
+): Promise<string | null> {
   await ensureMigrated();
   const db = getDb();
   const token = randomToken();
   const tokenHash = await sha256Hex(token);
   const expiresAt = Date.now() + STUDENT_SESSION_TTL_MS;
 
-  await db.insert(studentSessions).values({
-    id: crypto.randomUUID(),
-    studentId,
-    tokenHash,
-    expiresAt,
-    ip: request.headers.get("cf-connecting-ip"),
-    userAgent: request.headers.get("user-agent"),
-  });
+  const row = await db.run(sql`INSERT INTO student_sessions (id, student_id, token_hash, expires_at, ip, user_agent)
+    SELECT ${crypto.randomUUID()}, id, ${tokenHash}, ${expiresAt}, ${request.headers.get("cf-connecting-ip")}, ${request.headers.get("user-agent")}
+    FROM students WHERE id = ${studentId} AND status = 'active' AND password_setup_required = 0
+    AND (${passwordHash ?? null} IS NULL OR password_hash = ${passwordHash ?? null})`);
+  if (!row.meta.changes) return null;
 
   const attributes = [
     `${STUDENT_SESSION_COOKIE}=${encodeURIComponent(token)}`,
@@ -95,6 +94,8 @@ export async function getStudentSessionFromCookieHeader(
     .select({
       sessionId: studentSessions.id,
       expiresAt: studentSessions.expiresAt,
+      status: students.status,
+      passwordSetupRequired: students.passwordSetupRequired,
       student: {
         id: students.id,
         name: students.name,
@@ -114,6 +115,9 @@ export async function getStudentSessionFromCookieHeader(
     await db.delete(studentSessions).where(eq(studentSessions.id, row.sessionId));
     return null;
   }
+  if (row.status !== "active" || row.passwordSetupRequired) return null;
+  const active = row.student.schoolId === null ? await standaloneCanSignIn(row.student.id) : await schoolCanSignIn(row.student.schoolId);
+  if (!active) return null;
   return { sessionId: row.sessionId, student: row.student };
 }
 

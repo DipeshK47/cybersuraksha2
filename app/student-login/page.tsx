@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useEffect, useState } from "react";
 import { AuthCard } from "../components/AuthCard";
@@ -47,11 +48,11 @@ export default function StudentLoginPage() {
 
   return (
     <AuthCard
-      subtitle="Use the slip your teacher gave you."
+      subtitle="Use your school, class, and roll number."
       tip={
         <>
-          Lost your slip? Your teacher can give you a new password.
-
+          Need a password link? Ask your school to send one.
+          {" "}<Link href="/customer-login">Individual learner sign-in</Link>
         </>
       }
       title="Student login"

@@ -74,6 +74,8 @@ export function LanguageToggle() {
     return () => { window.clearTimeout(restore); requests.current++; window.removeEventListener('storage', sync); controller.current?.dispose(); };
   }, []);
 
+  if (pathname === "/activate-account" || pathname === "/owner" || pathname.startsWith("/owner/")) return null;
+
   const status = <span className={styles.status} role="status">{error || (busy ? 'हिन्दी लोड हो रही है…' : '')}</span>;
   if (slot) return createPortal(<div className={styles.compact} role="group" aria-label="Website language / वेबसाइट की भाषा" aria-busy={busy} translate="no" data-no-translate>
     <Languages aria-hidden="true" />

@@ -7,12 +7,23 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { hashPassword } from '../app/lib/password.ts';
 import { SAMPLE_STUDENTS, SAMPLE_TEACHERS } from '../app/lib/sample-school.ts';
+import { authenticatorCode, generateAuthenticatorSecret, hashOwnerPassword } from '../app/lib/owner-crypto.ts';
 
 // Exercise real handlers, migrations and D1 transactions in an isolated Worker.
 // No fixture endpoint ships with the app, and no persistent database is opened.
 const root = fileURLToPath(new URL('../', import.meta.url));
+const activationBindings = {
+  CYBERSHIKSHA_ACTIVATION_ORIGIN: 'https://school.test',
+  CYBERSHIKSHA_ACTIVATION_FROM: 'accounts@example.test',
+  CYBERSHIKSHA_ACTIVATION_SECRET: '12'.repeat(32),
+};
+
 const routes = [
   ['/api/auth/teacher', 'auth/teacher'], ['/api/auth/student', 'auth/student'],
+  ['/api/auth/accept-invite', 'auth/accept-invite'], ['/api/auth/customer', 'auth/customer'],
+  ['/api/auth/activate-account', 'auth/activate-account'], ['/api/admin/invites', 'admin/invites'],
+  ['/api/owner', 'owner'], ['/api/owner/auth', 'owner/auth'],
+  ['/api/register-school', 'register-school'],
   ['/api/admin/school', 'admin/school'], ['/api/admin/classes', 'admin/classes'],
   ['/api/students', 'students'], ['/api/schools', 'schools'], ['/api/chat', 'chat'],
   ['/api/lms/assignments', 'lms/assignments'], ['/api/lms/inbox', 'lms/inbox'],
@@ -21,6 +32,7 @@ const routes = [
   ['/api/academy', 'academy'], ['/api/analytics', 'analytics']
 ];
 const dynamic = [
+  ['^/api/admin/teachers/(\\d+)/reset$', 'admin/teachers/[id]/reset', ['id']],
   ['^/api/lms/assignments/(\\d+)$', 'lms/assignments/[id]', ['id']],
   ['^/api/lms/inbox/(\\d+)$', 'lms/inbox/[id]', ['id']],
   ['^/api/lms/students/(\\d+)$', 'lms/students/[id]', ['id']],
@@ -29,8 +41,17 @@ const dynamic = [
 ];
 const imports = [...routes, ...dynamic].map(([,path], i) => `import * as route${i} from './app/api/${path}/route.ts';`).join('\n');
 const entry = `${imports}
+import { deliverSchoolAccountEmails } from './app/lib/school-account-activation.ts';
 export default { async fetch(request) {
  const path = new URL(request.url).pathname;
+ if (path === '/__test/account-mail') {
+   const sent = [];
+   await deliverSchoolAccountEmails(async message => {
+     if (new URL(request.url).searchParams.has('fail')) throw Error('Simulated unavailable mail service');
+     sent.push(message);
+   });
+   return Response.json(sent);
+ }
  const exact = [${routes.map(([path],i) => `[${JSON.stringify(path)}, route${i}]`).join(',')}].find(([key]) => key === path);
  let handler = exact?.[1]; let params = {};
  ${dynamic.map(([pattern,,keys],i) => `{ const match = path.match(new RegExp(${JSON.stringify(pattern)})); if (match) { handler = route${routes.length+i}; params = ${JSON.stringify(keys)}.reduce((p,k,n) => ({...p,[k]:match[n+1]}),{}); } }`).join('\n')}
@@ -40,9 +61,21 @@ const bundle = await build({ stdin: { contents: entry, resolveDir: root }, bundl
 
 test('school isolation, assignments, grading, marks and curriculum enforcement', async t => {
  // Miniflare 5 (shipped by current wrangler) takes a new options shape; convert the classic one.
- const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-05-15', compatibilityFlags: ['nodejs_compat'], d1Databases: ['DB'] }));
- const request = (path, cookie, method='GET', body) => mf.dispatchFetch('http://school.test'+path,{method, headers:{...(cookie?{cookie}:{}),...(body?{'content-type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+ const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-05-15', compatibilityFlags: ['nodejs_compat'], bindings: activationBindings, d1Databases: ['DB'] }));
+ const request = (path, cookie, method='GET', body) => mf.dispatchFetch((path === '/api/auth/activate-account' ? 'https://school.test' : 'http://school.test')+path,{method, headers:{...(cookie?{cookie}:{}),...(body?{'content-type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
  const json = async (path, cookie, method='GET', body, status=200) => { const r = await request(path,cookie,method,body); const p = await r.json(); assert.equal(r.status,status,JSON.stringify(p)); return p; };
+ const mailToken = async email => {
+   let received = await json('/__test/account-mail');
+   while (!received.some(message => message.to === email) && received.length === 24) received = await json('/__test/account-mail');
+   const message = received.find(message => message.to === email);
+   assert.ok(message, 'the binding received an email for the expected address');
+   const match = message.text.match(/https:\/\/school\.test\/activate-account#token=([^\s]+)/);
+   assert.ok(match, 'email contains a fragment-based link to the configured domain');
+   return match[1];
+ };
+ const learnerPassword = 'Long learner password 2026!';
+ const activate = async (token, password = learnerPassword, status = 200) =>
+   json('/api/auth/activate-account', null, 'POST', { token, password }, status);
  const login = async (kind,body) => {const r=await request('/api/auth/'+kind,null,'POST',body);assert.equal(r.status,200,await r.clone().text());return r.headers.getSetCookie()[0].split(';')[0];};
  try {
  const admin = await login('teacher',{email:'admin@dpsrkp.edu.in',password:'Admin@123'});
@@ -166,9 +199,10 @@ test('school isolation, assignments, grading, marks and curriculum enforcement',
  });
  await t.test('Class 9 replacement preserves legacy evidence and marks while denying old and other-grade APIs',async()=>{
   const created=await json('/api/admin/classes',admin,'POST',{grade:9,section:'Q',name:'9Q'},201);
-  const issued=await json('/api/students',admin,'POST',{className:'9Q',students:[{rollNo:'91',name:'Class Nine History Learner'}]},201);
+  const issued=await json('/api/students',admin,'POST',{className:'9Q',students:[{rollNo:'91',name:'Class Nine History Learner',email:'class9@example.test'}]},201);
   const ninthLearner=issued.students[0];
-  const ninthCookie=await login('student',{school:'dps-rkp',className:'9Q',rollNo:'91',password:ninthLearner.accessCode});
+  await activate(await mailToken('class9@example.test'));
+  const ninthCookie=await login('student',{school:'dps-rkp',className:'9Q',rollNo:'91',password:learnerPassword});
   const legacyId='cyber-upper-ct-algorithm-optimization';
   await db.prepare('INSERT INTO learning_attempts (id,student_id,module_id,started_at,last_active_at,completed_at,score,legacy) VALUES (?,?,?,?,?,?,?,?)').bind('fixture:class9:legacy',ninthLearner.id,legacyId,1,3,3,75,1).run();
   await db.prepare('INSERT INTO learning_events (id,attempt_id,type,payload,created_at) VALUES (?,?,?,?,?)').bind('fixture:class9:event','fixture:class9:legacy','question_answered',JSON.stringify({id:'algorithm-optimization-check-1',correct:false,feedback:'Keep the historical reasoning visible.'}),2).run();
@@ -194,9 +228,10 @@ test('school isolation, assignments, grading, marks and curriculum enforcement',
  });
  await t.test('Class 10 replacement preserves legacy marks and evidence while denying old module access',async()=>{
   const created=await json('/api/admin/classes',admin,'POST',{grade:10,section:'Q',name:'10Q'},201);
-  const issued=await json('/api/students',admin,'POST',{className:'10Q',students:[{rollNo:'101',name:'Class Ten History Learner'}]},201);
+  const issued=await json('/api/students',admin,'POST',{className:'10Q',students:[{rollNo:'101',name:'Class Ten History Learner',email:'class10@example.test'}]},201);
   const tenthLearner=issued.students[0];
-  const tenthCookie=await login('student',{school:'dps-rkp',className:'10Q',rollNo:'101',password:tenthLearner.accessCode});
+  await activate(await mailToken('class10@example.test'));
+  const tenthCookie=await login('student',{school:'dps-rkp',className:'10Q',rollNo:'101',password:learnerPassword});
   const legacyId='cyber-upper-ct-algorithm-optimization';
   await db.prepare('INSERT INTO learning_attempts (id,student_id,module_id,started_at,last_active_at,completed_at,score,legacy) VALUES (?,?,?,?,?,?,?,?)').bind('fixture:class10:legacy',tenthLearner.id,legacyId,1,3,3,75,1).run();
   await db.prepare('INSERT INTO learning_events (id,attempt_id,type,payload,created_at) VALUES (?,?,?,?,?)').bind('fixture:class10:event','fixture:class10:legacy','question_answered',JSON.stringify({id:'algorithm-optimization-check-1',correct:false,feedback:'Preserve the original Class 10 reasoning.'}),2).run();
@@ -221,22 +256,40 @@ test('school isolation, assignments, grading, marks and curriculum enforcement',
  });
  await t.test('security review regressions: resets, roster limits, login CSRF and the assistant',async()=>{
   // A school-sized import: one request, 120 learners, a 12-character roll each.
-  const roster=Array.from({length:120},(_,i)=>({rollNo:`R${String(i).padStart(11,'0')}`,name:`Bulk learner ${i}`}));
+  const roster=Array.from({length:120},(_,i)=>({rollNo:`R${String(i).padStart(11,'0')}`,name:`Bulk learner ${i}`,email:`bulk-${i}@example.test`}));
   const {students:issued}=await json('/api/students',admin,'POST',{className:'7A',students:roster},201);
   assert.equal(issued.length,120);
   assert.equal((await json('/api/academy',admin)).students.filter(s=>s.name.startsWith('Bulk learner')).length,120,'roster beyond 100 students');
   assert.ok((await json('/api/analytics',admin)).students.length>120);
   await json('/api/lms/assignments',admin);
   await json('/api/lms/marks',admin);
-  // Reset: the random part survives a long roll, and earlier sessions end.
   const target=issued[0];
-  const before=await login('student',{school:'dps-rkp',className:'7A',rollNo:target.rollNo,password:target.accessCode});
+  assert.equal('accessCode' in target,false);
+  const credentials = { school:'dps-rkp', className:'7A', rollNo:target.rollNo, password:learnerPassword };
+  assert.equal((await request('/api/auth/student',null,'POST',credentials)).status,401);
+  const initial = await mailToken(roster[0].email);
+  await activate(initial);
+  await activate(initial, learnerPassword, 400);
+  const before = await login('student', credentials);
   assert.equal((await request('/api/lms/progress',before)).status,200);
-  const codes=new Set();
-  for(let i=0;i<3;i++) codes.add((await json(`/api/students/${target.id}/reset`,admin,'POST',{})).student.accessCode);
-  assert.equal(codes.size,3,'reset codes are random');
-  for(const code of codes) assert.equal(code.length,12);
+  assert.equal((await request(`/api/students/${target.id}/reset`,other,'POST',{})).status,404);
+  await json(`/api/students/${target.id}/reset`,admin,'POST',{ email:'different@example.test' });
   assert.equal((await request('/api/lms/progress',before)).status,401,'reset revokes existing sessions');
+  assert.equal((await request('/api/auth/student',null,'POST',credentials)).status,401);
+  await db.prepare("UPDATE school_account_activations SET next_attempt_at = expires_at WHERE recipient_email <> ? AND recipient_email LIKE 'bulk-%' AND sent_at IS NULL").bind(roster[0].email).run();
+  const obsolete = await mailToken(roster[0].email);
+  assert.equal((await request(`/api/students/${target.id}/reset`,admin,'POST',{})).status,429);
+  await db.prepare("UPDATE school_account_activations SET created_at = created_at - 31000 WHERE student_id = ?").bind(target.id).run();
+  await json(`/api/students/${target.id}/reset`,admin,'POST',{});
+  const replacement = await mailToken(roster[0].email);
+  assert.notEqual(obsolete,replacement);
+  await activate(obsolete, learnerPassword, 400);
+  const changedPassword = 'New learner password 2026!';
+  const concurrent = await Promise.all([request('/api/auth/activate-account',null,'POST',{token:replacement,password:changedPassword}),
+    request('/api/auth/activate-account',null,'POST',{token:replacement,password:changedPassword})]);
+  assert.deepEqual(concurrent.map(response=>response.status).sort(),[200,400]);
+  assert.equal((await request('/api/auth/student',null,'POST',credentials)).status,401);
+  await login('student',{...credentials,password:changedPassword});
   // Login CSRF: a text/plain form or a foreign Origin cannot sign anyone in.
   const creds=JSON.stringify({school:'dps-rkp',className:'7A',rollNo:'20',password:'DPS20SAFE'});
   assert.equal((await mf.dispatchFetch('http://school.test/api/auth/student',{method:'POST',headers:{'content-type':'text/plain'},body:creds})).status,415);
@@ -249,6 +302,31 @@ test('school isolation, assignments, grading, marks and curriculum enforcement',
   assert.equal((await request('/api/chat',student,'POST',{message:'Hi',history:[{role:'user',text:'x'.repeat(5000)}]})).status,400);
   assert.ok((await json('/api/chat',student,'POST',{message:'What is a pattern?'})).answer);
  });
+ await t.test('email delivery retries, shared guardian mailboxes stay account-scoped, and links expire', async () => {
+  const guardian = 'shared-guardian@example.test';
+  const result = await json('/api/students',admin,'POST',{className:'7A',students:[
+   {rollNo:'91-mail',name:'First sibling',email:guardian},{rollNo:'92-mail',name:'Second sibling',email:guardian},
+  ]},201);
+  assert.equal(await (await request('/api/students/'+learner.id+'/reset',limited,'POST',{email:guardian})).status,403);
+  assert.deepEqual(await json('/__test/account-mail?fail=1'),[]);
+  const failures = await db.prepare('SELECT attempts, sent_at FROM school_account_activations WHERE recipient_email = ?').bind(guardian).all();
+  assert.deepEqual(failures.results,[{attempts:1,sent_at:null},{attempts:1,sent_at:null}]);
+  assert.deepEqual(await json('/__test/account-mail'),[],'a failed send waits before retrying');
+  await db.prepare('UPDATE school_account_activations SET next_attempt_at = 1 WHERE recipient_email = ?').bind(guardian).run();
+  const messages = (await json('/__test/account-mail')).filter(message => message.to === guardian);
+  assert.equal(messages.length,2);
+  assert.ok(messages.every(message=>!message.text.includes(learnerPassword)));
+  const codeFor = name => messages.find(message=>message.text.includes(name)).text.match(/#token=([^\s]+)/)[1];
+  const first = codeFor('First sibling');
+  const second = codeFor('Second sibling');
+  assert.notEqual(first,second);
+  await activate(first);
+  const secondLogin={school:'dps-rkp',className:'7A',rollNo:'92-mail',password:learnerPassword};
+  assert.equal((await request('/api/auth/student',null,'POST',secondLogin)).status,401);
+  await db.prepare('UPDATE school_account_activations SET expires_at = 1 WHERE student_id = ?').bind(result.students[1].id).run();
+  await activate(second,learnerPassword,400);
+  assert.equal((await request('/api/auth/student',null,'POST',secondLogin)).status,401);
+ });
  await t.test('school curriculum changes take effect on APIs immediately',async()=>{
   const settings=await json('/api/admin/school',admin);
   await json('/api/admin/school',admin,'PUT',{schoolName:settings.schoolName,grades:[6],subjects:['Cybersecurity']});
@@ -258,7 +336,7 @@ test('school isolation, assignments, grading, marks and curriculum enforcement',
   assert.equal((await request(`/api/lms/inbox/${assignment.id}`,student)).status,403);
   assert.equal((await json('/api/lms/inbox',student)).assignments.length,0);
   assert.equal((await request('/api/admin/classes',admin,'POST',{grade:7,section:'X'})).status,400);
-  assert.equal((await request('/api/students',admin,'POST',{className:'7A',students:[{rollNo:'90',name:'New learner'}]})).status,400);
+  assert.equal((await request('/api/students',admin,'POST',{className:'7A',students:[{rollNo:'90',name:'New learner',email:'new-learner@example.test'}]})).status,400);
   await json('/api/admin/school',admin,'PUT',{schoolName:settings.schoolName,grades:settings.grades,subjects:settings.subjects});
   assert.equal((await json('/api/lms/assignments',other)).classes.length,1);
  });
@@ -266,5 +344,164 @@ test('school isolation, assignments, grading, marks and curriculum enforcement',
   assert.equal((await request('/api/lms/assignments','cybersuraksha_session=%')).status,401);
   assert.equal((await request('/api/lms/assignments',admin,'POST',{...body,totalMarks:100})).status,400);
  });
+ } finally { await mf.dispose(); }
+});
+
+test('owner grants, capacity, lifecycle, and individual learner accounts', async () => {
+ const email = 'owner@example.test';
+ const password = 'Owner integration test only 2026';
+ const authenticator = generateAuthenticatorSecret();
+ const passwordHash = await hashOwnerPassword(password);
+ const mf = new Miniflare(convertV4MiniflareOptions({
+   modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-05-15',
+   compatibilityFlags: ['nodejs_compat'], bindings: {
+     ...activationBindings,
+     CYBERSHIKSHA_OWNER_ENABLED: '1', CYBERSHIKSHA_OWNER_EMAIL: email,
+     CYBERSHIKSHA_OWNER_PASSWORD_HASH: passwordHash, CYBERSHIKSHA_OWNER_AUTHENTICATOR_SECRET: authenticator,
+   }, d1Databases: ['DB'],
+ }));
+ const request = (path, { method = 'GET', body, cookie, headers } = {}) =>
+   mf.dispatchFetch('http://localhost' + path, {
+     method, headers: { ...(cookie ? { Cookie: cookie } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
+     ...(body ? { body: JSON.stringify(body) } : {}),
+   });
+ async function expect(path, status, input) {
+   const response = await request(path, input);
+   const body = await response.text();
+   assert.equal(response.status, status, `${path}: ${body}`);
+   return { response, data: JSON.parse(body) };
+ }
+ const session = response => {
+   const value = response.headers.getSetCookie().find(line => !line.includes('Max-Age=0'));
+   assert.ok(value);
+   return value.split(';')[0];
+ };
+ try {
+   await expect('/api/owner', 403, { headers: { 'CF-Access-Authenticated-User-Email': 'owner@example.test' } });
+   const legacy = await mf.getD1Database('DB');
+   for (const name of ['0000_baseline', '0001_student_sessions', '0002_keen_zaladane', '0003_aspiring_hiroim', '0004_icy_toro']) {
+     const ddl = await readFile(new URL(`../drizzle/${name}.sql`, import.meta.url), 'utf8');
+     await legacy.batch(ddl.split('--> statement-breakpoint').filter(chunk => chunk.trim()).map(chunk => legacy.prepare(chunk.trim())));
+   }
+   await legacy.batch([
+     legacy.prepare('CREATE TABLE _migrations (tag TEXT PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP)'),
+     legacy.prepare("INSERT INTO _migrations(tag) VALUES ('0000_baseline'),('0001_student_sessions'),('0002_keen_zaladane'),('0003_aspiring_hiroim'),('0004_icy_toro')"),
+     legacy.prepare("INSERT INTO schools (id,name,slug) VALUES (91,'Existing School','existing')"),
+     legacy.prepare("INSERT INTO school_settings (school_id,grades,subjects) VALUES (91,'[7]','[\"Cybersecurity\"]')"),
+   ]);
+   const authenticate = (body, cookie) => ({ method: 'POST', body, cookie });
+   assert.equal((await request('/api/owner/local-login', authenticate({ token: 'disposable-owner-test' }))).status, 404);
+   await expect('/api/owner', 403, { cookie: 'cybershiksha_owner_dev=123.abc' });
+   await expect('/api/owner/auth', 401, authenticate({ action: 'sign-in', email, password: 'incorrect password' }));
+   const signIn = authenticate({ action: 'sign-in', email, password });
+   const challenge = session((await expect('/api/owner/auth', 200, signIn)).response);
+   const otherChallenge = session((await expect('/api/owner/auth', 200, signIn)).response);
+   await expect('/api/owner', 403, { cookie: challenge });
+   const now = Math.floor(Date.now() / 30_000);
+   const codes = [now - 1, now, now + 1].map(step => authenticatorCode(authenticator, step));
+   const incorrect = ['000000', '000001', '000002', '000003'].find(code => !codes.includes(code));
+   await expect('/api/owner/auth', 422, authenticate({ action: 'verify', code: incorrect }, challenge));
+   const code = codes[1];
+   const owner = session((await expect('/api/owner/auth', 200, authenticate({ action: 'verify', code }, challenge))).response);
+   await expect('/api/owner/auth', 422, authenticate({ action: 'verify', code }, otherChallenge));
+   await expect('/api/owner/auth', 401, authenticate({ action: 'verify', code }, challenge));
+   const action = (body, status = 200) => expect('/api/owner', status, { method: 'POST', cookie: owner, body }).then(result => result.data);
+   const verifyOwner = path => expect(path, 200, { cookie: owner }).then(result => result.data);
+
+   const overview = await verifyOwner('/api/owner');
+   const allowed = overview.catalog.modules.find(module => module.grades.includes(7) && module.strand === 'Cybersecurity');
+   const denied = overview.catalog.modules.find(module => module.id !== allowed.id && module.grades.includes(7) && module.strand === 'Cybersecurity');
+   const migrated = await verifyOwner('/api/owner?school=91');
+   assert.deepEqual(migrated.configuration.grant.grades, [7]);
+   assert.ok(migrated.configuration.grant.moduleGrants['7'].includes(allowed.id));
+   assert.equal(migrated.configuration.grant.moduleGrants['8'], undefined);
+
+   const registration = await expect('/api/register-school', 201, { method: 'POST', body: {
+     schoolName: 'Pilot School', contactName: 'Pilot contact', contactEmail: 'contact@example.test', studentCount: 1,
+   } });
+   const requestId = registration.data.registration.id;
+   await action({ action: 'request.review', requestId, status: 'approved', notes: 'Pilot' });
+   const profile = { name: 'Pilot School' };
+   const create = { action: 'school.create', profile, requestId };
+   const { id: schoolId } = await action(create, 201);
+   assert.equal((await action(create)).id, schoolId);
+   const activeGrant = { status: 'active', grades: [7], subjects: ['Cybersecurity'], moduleGrants: { 7: [allowed.id] }, startsAt: null, endsAt: null };
+   const configuration = { grant: activeGrant, studentLimit: 1, teacherLimit: 1, sectionLimit: 1, delegated: true };
+   const publish = (revision, next = configuration, status = 200) => action({ action: 'school.update', schoolId, revision, profile, configuration: next }, status);
+
+   await publish(0);
+   await publish(0, configuration, 409);
+   let school = await verifyOwner(`/api/owner?school=${schoolId}`);
+   assert.equal(school.revision, 1);
+   assert.ok(school.history.some(entry => entry.action === 'school.update'));
+   assert.equal('code' in school, false);
+   assert.equal('templates' in overview, false);
+   await action({ action: 'template.save', name: 'Retired', configuration }, 400);
+   const schoolSlug = (await legacy.prepare('SELECT slug FROM schools WHERE id = ?').bind(schoolId).first()).slug;
+   assert.match(schoolSlug, /^school-[a-f0-9-]{36}$/);
+   const { id: classId } = await action({ action: 'class.create', schoolId, classroom: { grade: 7, section: 'A' } }, 201);
+   await action({ action: 'class.create', schoolId, classroom: { grade: 7, section: 'B' } }, 409);
+   const invite = { action: 'teacher.invite', schoolId, name: 'Pilot Admin', email: 'pilot-admin@example.test', role: 'school_admin' };
+   const first = await action(invite, 201);
+   assert.equal(first.activation, 'queued');
+   assert.equal('acceptUrl' in first, false);
+   await action(invite, 409);
+   await action({ ...invite, email: 'second-teacher@example.test' }, 409);
+   const passwordForSchool = 'Pilot Test Only 2026!';
+   const teacherLogin = { method: 'POST', body: { email: invite.email, password: passwordForSchool } };
+   const schoolToken = async (targetEmail) => {
+     const { data } = await expect('/__test/account-mail', 200);
+     const message = data.find(message => message.to === targetEmail);
+     assert.ok(message);
+     assert.match(message.text, /https:\/\/school\.test\/activate-account#token=/);
+     return message.text.match(/#token=([^\s]+)/)[1];
+   };
+   const setPassword = (token, extra = {}) => ({ method: 'POST', body: { token, password: passwordForSchool, ...extra } });
+   await expect('/api/auth/teacher', 401, teacherLogin);
+   const teacherToken = await schoolToken(invite.email);
+   await expect('/api/auth/activate-account', 400, setPassword(teacherToken, { schoolId: 91 }));
+   await expect('/api/auth/activate-account', 200, setPassword(teacherToken));
+   const teacher = session((await expect('/api/auth/teacher', 200, teacherLogin)).response);
+   await expect('/api/owner', 403, { cookie: teacher });
+   await expect('/api/admin/school', 403, { method: 'PUT', cookie: teacher, body: { schoolName: 'Pilot School', grades: [7, 8], subjects: ['Cybersecurity'] } });
+
+   const importRoster = rollNo => request('/api/owner', { method: 'POST', cookie: owner, body: {
+     action: 'students.import', schoolId, classId, students: [{ name: 'Pilot Learner', rollNo, email: 'pilot-learner@example.test' }],
+   } });
+   const imports = await Promise.all([importRoster('01'), importRoster('02')]);
+   assert.deepEqual(imports.map(response => response.status).sort(), [201, 409]);
+   const { students: [learner] } = await imports.find(response => response.ok).json();
+   const replay = await importRoster(learner.rollNo);
+   assert.equal(replay.status, 201);
+   assert.deepEqual(await replay.json(), { students: [], skipped: 1 });
+   const initialStudentToken = await schoolToken('pilot-learner@example.test');
+   await expect('/api/auth/activate-account', 400, { ...setPassword(initialStudentToken), body: { token: initialStudentToken, password: 'short' } });
+   await expect('/api/auth/activate-account', 200, setPassword(initialStudentToken));
+   const studentLogin = { method: 'POST', body: { school: schoolSlug, className: '7A', rollNo: learner.rollNo, password: passwordForSchool } };
+   const student = session((await expect('/api/auth/student', 200, studentLogin)).response);
+   const run = moduleId => ({ method: 'POST', cookie: student, body: { moduleId, rank: 'EXPLORER', drill: 30, recall: 50 } });
+   await expect('/api/module-runs', 403, run(denied.id));
+
+   await publish(1, { ...configuration, grant: { ...activeGrant, endsAt: Date.now() - 1000 } });
+   await expect('/api/lms/progress', 401, { cookie: student });
+   await expect('/api/auth/student', 403, studentLogin);
+   await publish(2);
+   await expect('/api/lms/progress', 401, { cookie: student });
+   await expect('/api/auth/student', 200, studentLogin);
+   school = await verifyOwner(`/api/owner?school=${schoolId}`);
+   assert.equal(school.learners[0].id, learner.id);
+
+   const { id: customerId } = await action({ action: 'customer.create', name: 'Individual Learner', email: 'individual@example.test' }, 201);
+   await action({ action: 'customer.update', customerId, revision: 0, name: 'Individual Learner', grant: activeGrant });
+   const activation = await action({ action: 'customer.activate', customerId });
+   const activate = { method: 'POST', body: { action: 'activate', token: new URLSearchParams(new URL(activation.acceptUrl).hash.slice(1)).get('token'), password: 'IndividualTestOnly!2026' } };
+   await expect('/api/auth/customer', 200, activate);
+   await expect('/api/auth/customer', 400, activate);
+   const individual = session((await expect('/api/auth/customer', 200, { method: 'POST', body: { action: 'login', email: 'individual@example.test', password: activate.body.password } })).response);
+   await expect('/api/lms/progress', 200, { cookie: individual });
+   await expect('/api/lms/assignments', 401, { cookie: individual });
+   await expect('/api/owner', 403, { cookie: individual });
+   await expect('/api/owner/auth', 200, authenticate({ action: 'sign-out' }, owner));
+   await expect('/api/owner', 403, { cookie: owner });
  } finally { await mf.dispose(); }
 });

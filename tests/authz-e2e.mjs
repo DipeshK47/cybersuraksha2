@@ -12,7 +12,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 const BASE = process.env.BASE_URL ?? "http://localhost:3000";
-const ADMIN = { email: "teacher@dpsrkp.edu.in", password: "Teacher@123" };
+const ADMIN = { email: "admin@dpsrkp.edu.in", password: "Admin@123" };
 const STUDENT = {
   school: "dps-rkp",
   className: "7A",
@@ -136,19 +136,20 @@ test("school registration validates its body", async () => {
   assert.equal(res.status, 400);
 });
 
-test("the invite accept link resolves to a real page", async () => {
+test("staff activation is queued without disclosing passwords or links", async () => {
   const login = await post("/api/auth/teacher", ADMIN);
   const cookie = cookieFrom(login);
-  const invite = await post(
-    "/api/admin/invites",
-    { email: `invitee-${Date.now()}@dpsrkp.edu.in`, role: "teacher" },
-    cookie,
-  );
-  assert.equal(invite.status, 201);
-  const { invite: created } = await invite.json();
-  assert.match(created.acceptUrl, /\/accept-invite\?token=/);
-  const page = await get(new URL(created.acceptUrl).pathname);
+  const staff = { name: "Activation test teacher", email: `invitee-${Date.now()}@example.test`, role: "teacher" };
+  const result = await post("/api/admin/invites", staff, cookie);
+  assert.equal(result.status, 201);
+  const created = await result.json();
+  assert.equal(created.activation, "queued");
+  assert.equal(created.teacher.email, staff.email);
+  assert.doesNotMatch(JSON.stringify(created), /acceptUrl|password|token/i);
+  const page = await get("/activate-account");
   assert.equal(page.status, 200);
+  assert.equal(page.headers.get("referrer-policy"), "no-referrer");
+  assert.match(page.headers.get("cache-control"), /no-store/);
 });
 
 test("auth endpoints are rate limited (429 under burst)", async () => {

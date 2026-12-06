@@ -33,7 +33,7 @@ import { getPlayableModule } from "../data/module-registry";
 import { getStudentWithRuns } from "../../db/academy";
 import { getSessionFromCookieHeader } from "../lib/session";
 import { studentContent, teacherContent } from "../lib/content-access";
-import { permitsSubject } from "../lib/content-policy";
+import { visibleModule, visibleSubject } from "../lib/visible-curriculum";
 import { getStudentSessionFromCookieHeader } from "../lib/student-session";
 
 // Keyed by grade, not by array position: an index-based list silently yields
@@ -67,10 +67,11 @@ export default async function DashboardPage() {
   if (!studentSession && !teacherSession) redirect("/");
 
   const access = studentSession ? await studentContent(studentSession.student) : await teacherContent(teacherSession!.teacher);
-  const visibleCurriculum = curriculum.filter(entry => access.grades.includes(entry.grade)).map(entry => ({ ...entry, modules: entry.modules.filter(module => access.subjects.includes(module.strand)), subjects: entry.subjects?.filter(subject => permitsSubject(access, subject)) }));
+  const visibleCurriculum = curriculum.filter(entry => access.grades.includes(entry.grade)).map(entry => ({ ...entry, modules: entry.modules.filter(module => visibleModule(access, entry.grade, module)), subjects: entry.subjects?.filter(subject => visibleSubject(access, entry.grade, subject)).map(subject => ({ ...subject, modules: subject.modules?.filter(module => visibleModule(access, entry.grade, module)) })) }));
   const role = studentSession ? "student" : "teacher";
   const studentId = studentSession ? String(studentSession.student.id) : undefined;
   const className = studentSession?.student.className;
+  const standalone = Boolean(studentSession && studentSession.student.schoolId === null);
   const assignedGrade = studentSession ? access.grades[0] : undefined;
   const assignedCurriculum = visibleCurriculum.find(
     (grade) => grade.grade === assignedGrade,
@@ -78,7 +79,7 @@ export default async function DashboardPage() {
   const studentProfile = studentSession
     ? await getStudentWithRuns(studentSession.student.id).catch(() => null)
     : null;
-  const inbox = studentSession ? await studentAssignments(studentSession.student.id) : [];
+  const inbox = studentSession && !standalone ? await studentAssignments(studentSession.student.id) : [];
   const pendingAssignments = inbox.filter(a => a.progress.completedAt == null);
   const studentName = studentProfile?.student.name ?? "Student Explorer";
   const studentRoll = studentProfile?.student.rollNo ?? "—";
@@ -90,7 +91,7 @@ export default async function DashboardPage() {
   const completedMissions = assignedMissions.length
     ? assignedMissions.filter(module => completedIds.has(getPlayableModule(assignedGrade ?? 0, module.title)?.id ?? "")).length
     : studentProfile?.runs.length ?? 0;
-  const totalMissions =
+  const totalMissions = access.moduleGrants ? assignedMissions.length :
     assignedMissions.length ||
     (assignedCurriculum ? chapterCount(assignedCurriculum) : 12);
   const missionProgress =
@@ -137,7 +138,7 @@ export default async function DashboardPage() {
             ) : (
               <>
                 {className ? <span className="dashboardOrg">Class {className}</span> : null}
-                <AssignmentNotification />
+                {!standalone && <AssignmentNotification />}
                 <Link className="dashboardGhost" href="/learn/progress">
                   My progress
                 </Link>
@@ -183,8 +184,8 @@ export default async function DashboardPage() {
               <p className="studentCardEyebrow">Student profile</p>
               <h1 id="student-overview-title">{studentName}</h1>
               <div className="studentIdentity">
-                <span>Class {className ?? "7A"}</span>
-                <span>Roll {studentRoll}</span>
+                {!standalone && className && <span>Class {className}</span>}
+                {!standalone && <span>Roll {studentRoll}</span>}
                 <span>{access.schoolName}</span>
               </div>
               <div className="studentStreak">
@@ -258,16 +259,16 @@ export default async function DashboardPage() {
                 </p>
               </article>
 
-              <article className="studentInsightCard studentScheduleCard">
+              {!standalone && <article className="studentInsightCard studentScheduleCard">
                 <span className="studentInsightIcon">
                   <CalendarDays aria-hidden="true" />
                 </span>
                 <p className="studentCardEyebrow">My learning</p>
                 <h2>{pendingAssignments.length ? "Next deadline" : "Learn at your pace"}</h2>
                 <p>{pendingAssignments.length ? new Date(Math.min(...pendingAssignments.map(a => a.dueAt))).toLocaleString() : "Your teacher’s assignments and deadlines appear here."}</p>
-              </article>
+              </article>}
 
-              <article className="studentInsightCard studentDeadlineCard">
+              {!standalone && <article className="studentInsightCard studentDeadlineCard">
                 <span className="studentInsightIcon">
                   <ClipboardCheck aria-hidden="true" />
                 </span>
@@ -284,7 +285,7 @@ export default async function DashboardPage() {
                   {!pendingAssignments.length && <li>No pending assignments.</li>}
                 </ul>
                 <Link className="dashboardGhost" href="/learn/assignments">View all assignments <ArrowRight aria-hidden="true" /></Link>
-              </article>
+              </article>}
 
               <article className="studentInsightCard studentAchievementCard">
                 <span className="studentInsightIcon">
@@ -311,7 +312,7 @@ export default async function DashboardPage() {
 
         <section className="dashboardHero">
           <p className="dashboardEyebrow">
-            Mission control · Your school curriculum
+            {standalone ? "Your learning library" : "Mission control · Your school curriculum"}
           </p>
           <h1>
             Think it through.
@@ -323,11 +324,11 @@ export default async function DashboardPage() {
           </p>
         </section>
 
-        {!visibleCurriculum.length && <p role="status">No curriculum is assigned yet. Ask your school administrator to check your class and curriculum settings.</p>}
+        {!visibleCurriculum.length && <p role="status">{standalone ? "No curriculum is assigned yet. Contact CyberShiksha support to check your access." : "No curriculum is assigned yet. Ask your school administrator to check your class and curriculum settings."}</p>}
         <section className="gradeGrid" id="classes" aria-label="Choose a class">
           {visibleCurriculum.map((grade) => {
             const Icon = gradeIcons[grade.grade] ?? Sparkles;
-            const isAssigned = assignedGrade === grade.grade;
+            const isAssigned = !standalone && assignedGrade === grade.grade;
             return (
               <Link
                 className={`gradeCard gradeTone-${grade.tone}${

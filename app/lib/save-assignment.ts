@@ -24,11 +24,11 @@ export async function saveAssignment(request: Request, id?: number) {
   const access = await schoolContent(auth.schoolId);
   if (!access.grades.includes(classroom.grade)) return Response.json({ error: "This grade is disabled in school curriculum settings." }, { status: 400 });
   const moduleIds = [...new Set(body.moduleIds)];
-  if (moduleIds.some(id => !assignmentChapters.some(m => m.id === id && m.grades.includes(classroom.grade) && permitsModule(access, m))))
+  if (moduleIds.some(id => !assignmentChapters.some(m => m.id === id && permitsModule(access, m, classroom.grade))))
     return Response.json({ error: "Choose chapters available for this class." }, { status: 400 });
   if (body.dueAt <= Date.now()) return Response.json({ error: "The deadline must be in the future." }, { status: 400 });
   if (body.publish) {
-    const roster = await db.select({ id: students.id }).from(students).where(eq(students.classId, body.classId)).limit(1);
+    const roster = await db.select({ id: students.id }).from(students).where(and(eq(students.classId, body.classId), eq(students.status, "active"))).limit(1);
     if (!roster.length) return Response.json({ error: "Add students before publishing." }, { status: 400 });
   }
   const now = Date.now();

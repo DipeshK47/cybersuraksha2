@@ -214,7 +214,7 @@ export function HandbookChatbot({
 
   if (
     placement === "floating" &&
-    modulesWithInlineGuide.has(pathname)
+    (pathname === "/activate-account" || pathname === "/owner" || pathname.startsWith("/owner/") || modulesWithInlineGuide.has(pathname))
   ) {
     return null;
   }

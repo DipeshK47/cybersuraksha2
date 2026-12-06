@@ -38,7 +38,7 @@ export default function TeacherLoginPage() {
 
   return (
     <AuthCard
-      subtitle="Sign in with the credentials provided when your school was approved."
+      subtitle="Use your work email and password."
       tip={
         <>
           School not registered yet?{" "}

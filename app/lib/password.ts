@@ -1,3 +1,5 @@
+import { hashOwnerPassword, verifyOwnerPassword } from "./owner-crypto.ts";
+
 /**
  * Password hashing for the Cloudflare Workers runtime.
  *
@@ -103,10 +105,15 @@ export async function hashPassword(
  * Verify a plaintext password against a stored hash using a constant-time
  * comparison so timing cannot reveal how many bytes matched.
  */
+export async function hashSchoolAccountPassword(password: string) {
+  return "scrypt$" + await hashOwnerPassword(password);
+}
+
 export async function verifyPassword(
   password: string,
   stored: string,
 ): Promise<boolean> {
+  if (stored.startsWith("scrypt$")) return verifyOwnerPassword(password, stored.slice(7));
   const parts = stored.split("$");
   if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
   const iterations = Number.parseInt(parts[1], 10);

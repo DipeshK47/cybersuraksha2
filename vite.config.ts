@@ -1,5 +1,5 @@
 import vinext from "vinext";
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import hostingConfig from "./.openai/hosting.json" with { type: "json" };
 import { sites } from "./scripts/sites-vite-plugin.ts";
 
@@ -15,6 +15,9 @@ const D1_DATABASE_NAME = process.env.CYBERSURAKSHA_D1_DATABASE_NAME || "site-cre
 // The Worker that `wrangler deploy` (or a Cloudflare Git build) publishes to. Without this the build
 // falls back to the package name, which is a different Worker. Set it for every real deploy.
 const WORKER_NAME = process.env.CYBERSURAKSHA_WORKER_NAME;
+const accountEmailEnabled = process.env.CYBERSHIKSHA_ENABLE_ACCOUNT_EMAIL
+  ? process.env.CYBERSHIKSHA_ENABLE_ACCOUNT_EMAIL === "1"
+  : WORKER_NAME === "cybershiksha";
 
 const { d1, r2 } = hostingConfig;
 
@@ -24,7 +27,15 @@ const isCodexSeatbeltSandbox = process.env.CODEX_SANDBOX === "seatbelt";
 const localBindingConfig = {
   ...(WORKER_NAME ? { name: WORKER_NAME } : {}),
   main: "./worker/index.ts",
+  assets: { binding: "ASSETS", run_worker_first: ["/audio/cyber/*"] },
   compatibility_flags: ["nodejs_compat"],
+  ...(accountEmailEnabled ? {
+    send_email: [{
+      name: "SCHOOL_ACCOUNT_EMAIL",
+      ...(WORKER_NAME === "cybershiksha" ? { allowed_sender_addresses: ["no-reply@accounts.cybershiksha.eevsec.com"] } : {}),
+    }],
+    triggers: { crons: ["* * * * *"] },
+  } : {}),
   d1_databases: d1
     ? [
         {
@@ -44,7 +55,12 @@ const localBindingConfig = {
     : [],
 };
 
-export default defineConfig(async () => {
+export default defineConfig(async ({ command, mode }) => {
+  const ownerVars = command === "serve" && mode === "development"
+    ? loadEnv(mode, process.cwd(), ["CYBERSHIKSHA_OWNER_ENABLED", "CYBERSHIKSHA_OWNER_EMAIL",
+      "CYBERSHIKSHA_OWNER_PASSWORD_HASH", "CYBERSHIKSHA_OWNER_AUTHENTICATOR_SECRET",
+      "CYBERSHIKSHA_ACTIVATION_ORIGIN", "CYBERSHIKSHA_ACTIVATION_FROM", "CYBERSHIKSHA_ACTIVATION_SECRET"])
+    : {};
   // Keep Wrangler and Miniflare state project-local. These are non-secret tool
   // settings; application environment belongs in ignored `.env*` files.
   process.env.WRANGLER_WRITE_LOGS ??= "false";
@@ -81,7 +97,10 @@ export default defineConfig(async () => {
       sites(),
       cloudflare({
         viteEnvironment: { name: "rsc", childEnvironments: ["ssr"] },
-        config: localBindingConfig,
+        config: {
+          ...localBindingConfig,
+          vars: ownerVars,
+        },
         // Browser QA for content-only work must not open or migrate a
         // developer's persisted D1 state. Normal local development keeps the
         // existing project-local persistence behaviour.

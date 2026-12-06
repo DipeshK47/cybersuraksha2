@@ -8,9 +8,9 @@ export function AuthCard({
   tip,
 }: {
   title: string;
-  subtitle: string;
+  subtitle?: string;
   children: React.ReactNode;
-  tip: React.ReactNode;
+  tip?: React.ReactNode;
 }) {
   return (
     <main className="authPage">
@@ -19,9 +19,9 @@ export function AuthCard({
           <BrandLogo />
         </div>
         <h1 id="auth-title">{title}</h1>
-        <p className="authSub">{subtitle}</p>
+        {subtitle && <p className="authSub">{subtitle}</p>}
         {children}
-        <div className="authTip">{tip}</div>
+        {tip && <div className="authTip">{tip}</div>}
         <Link className="authBack" href="/">
           ← Back to CyberShiksha
         </Link>

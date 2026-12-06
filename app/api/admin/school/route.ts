@@ -1,9 +1,9 @@
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "../../../../db";
-import { schools, schoolSettings } from "../../../../db/schema";
+import { schoolAccess, schools, schoolSettings } from "../../../../db/schema";
 import { requireRole } from "../../../lib/auth";
-import { schoolContent } from "../../../lib/content-access";
+import { grantedContent, schoolContent } from "../../../lib/content-access";
 import { availableSchoolGrades, schoolSubjects } from "../../../lib/content-policy";
 import { writeAudit } from "../../../lib/audit";
 import { parseJson } from "../../../lib/validation";
@@ -11,7 +11,9 @@ import { parseJson } from "../../../lib/validation";
 export async function GET(request: Request) {
   const auth = await requireRole(request, "school_admin");
   if (auth instanceof Response) return auth;
-  return Response.json({ ...await schoolContent(auth.schoolId), availableGrades: availableSchoolGrades, availableSubjects: schoolSubjects });
+  const [limit] = await getDb().select().from(schoolAccess).where(eq(schoolAccess.schoolId, auth.schoolId));
+  const allowed = limit ? grantedContent("", limit) : null;
+  return Response.json({ ...await schoolContent(auth.schoolId), availableGrades: allowed?.grades ?? availableSchoolGrades, availableSubjects: allowed?.subjects ?? schoolSubjects });
 }
 
 export async function PUT(request: Request) {
@@ -27,6 +29,14 @@ export async function PUT(request: Request) {
   const subjects = [...new Set(parsed.data.subjects)];
   const values = { schoolId: auth.schoolId, grades: JSON.stringify(grades), subjects: JSON.stringify(subjects) };
   const db = getDb();
+  const [limit] = await db.select().from(schoolAccess).where(eq(schoolAccess.schoolId, auth.schoolId));
+  if (limit) {
+    if (!limit.delegated) return Response.json({ error: "Your school profile and curriculum are managed by the platform owner." }, { status: 403 });
+    const allowed = grantedContent("", limit);
+    if (grades.some(grade => !allowed.grades.includes(grade)) || subjects.some(subject => !allowed.subjects.includes(subject))) {
+      return Response.json({ error: "Choose only grades and subjects included in the school’s access." }, { status: 403 });
+    }
+  }
   await db.batch([
     db.update(schools).set({ name: parsed.data.schoolName }).where(eq(schools.id, auth.schoolId)),
     db.insert(schoolSettings).values(values).onConflictDoUpdate({ target: schoolSettings.schoolId, set: values }),

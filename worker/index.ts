@@ -2,6 +2,13 @@
 import { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } from "vinext/server/image-optimization";
 import handler from "vinext/server/app-router-entry";
 import { SESSION_COOKIE } from "../app/lib/cookie-names";
+import { getPlayableModuleById } from "../app/data/module-registry";
+import { getCyberLesson } from "../app/data/cyber-lessons";
+import { getStudentSession } from "../app/lib/student-session";
+import { getSession } from "../app/lib/session";
+import { studentContent, teacherContent } from "../app/lib/content-access";
+import { permitsModule } from "../app/lib/content-policy";
+import { deliverSchoolAccountEmails } from "../app/lib/school-account-activation";
 import { guardUnsafeApiRequest } from "../app/lib/request-guard";
 
 interface Env {
@@ -61,10 +68,11 @@ function hasTeacherSession(request: Request): boolean {
 /** Re-emit a response with hardened security headers (stream-preserving). */
 function harden(response: Response, request: Request, url: URL): Response {
   const headers = new Headers(response.headers);
-  if (url.pathname.startsWith("/api/") || request.headers.get("cookie")) headers.set("Cache-Control", "private, no-store");
+  if (url.pathname.startsWith("/api/") || (url.pathname === "/owner" || url.pathname.startsWith("/owner/")) || url.pathname.startsWith("/audio/cyber/") || request.headers.get("cookie")) headers.set("Cache-Control", "private, no-store");
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
-  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.set("Referrer-Policy", url.pathname === "/activate-account" ? "no-referrer" : "strict-origin-when-cross-origin");
+  if (url.pathname === "/activate-account") headers.set("Cache-Control", "private, no-store");
   headers.set(
     "Permissions-Policy",
     "camera=(), microphone=(), geolocation=(), interest-cohort=()",
@@ -86,6 +94,9 @@ function harden(response: Response, request: Request, url: URL): Response {
 }
 
 const worker = {
+  async scheduled() {
+    await deliverSchoolAccountEmails();
+  },
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
@@ -98,6 +109,19 @@ const worker = {
           return result.response();
         },
       }, allowedWidths);
+    }
+
+    if (url.pathname.startsWith("/audio/cyber/")) {
+      const [, , , slug, ...file] = url.pathname.split("/");
+      const lesson = getCyberLesson(slug);
+      const playable = lesson && getPlayableModuleById(lesson.id);
+      const student = await getStudentSession(request);
+      const teacher = student ? null : await getSession(request);
+      const access = student ? await studentContent(student.student) : teacher ? await teacherContent(teacher.teacher) : null;
+      if (!file.length || !playable || !access || !permitsModule(access, playable)) {
+        return harden(new Response("Not found", { status: 404 }), request, url);
+      }
+      return harden(await env.ASSETS.fetch(request), request, url);
     }
 
     // Defense-in-depth UX guard: bounce unauthenticated teacher-console page

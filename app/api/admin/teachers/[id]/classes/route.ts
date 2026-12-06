@@ -1,3 +1,4 @@
+import { delegatedSchoolManagement } from "../../../../../lib/access-state";
 import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "../../../../../../db";
 import { classes, teacherClasses, teachers } from "../../../../../../db/schema";
@@ -50,6 +51,7 @@ export async function PUT(
 ) {
   const auth = await requireRole(request, "school_admin");
   if (auth instanceof Response) return auth;
+  if (!await delegatedSchoolManagement(auth.schoolId)) return Response.json({ error: "Roster changes are managed by the platform owner." }, { status: 403 });
 
   const teacherId = Number((await context.params).id);
   if (!Number.isInteger(teacherId)) {

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { Printer, RotateCcw, Trash2 } from "lucide-react";
+import { RotateCcw, Trash2 } from "lucide-react";
 import { TeacherHeader } from "../components/TeacherHeader";
 import { getJson, readJson } from "../lib/read-json";
 
@@ -11,12 +11,15 @@ type Student = {
   className: string;
   rollNo: string;
   name: string;
-  accessCode: string;
+  hasContactEmail: boolean;
+  passwordSetupRequired: boolean;
+  delivery?: string;
 };
 
 type AcademyPayload = {
   students: Student[];
   error?: string;
+  canAddContact?: boolean;
 };
 
 export default function RosterPage() {
@@ -24,12 +27,12 @@ export default function RosterPage() {
   const [activeClass, setActiveClass] = useState("all");
   const [status, setStatus] = useState("");
   const [loading, setLoading] = useState(true);
-  const [issuedAccounts, setIssuedAccounts] = useState<Student[]>([]);
+  const [canAddContact, setCanAddContact] = useState(false);
 
   const loadStudents = useCallback(async () => {
     setLoading(true);
-    const payload = await getJson<AcademyPayload>("/api/academy");
-    if (payload.students) setStudents(payload.students);
+    const payload = await getJson<AcademyPayload>("/api/academy?active=1");
+    if (payload.students) { setStudents(payload.students); setCanAddContact(Boolean(payload.canAddContact)); }
     else setStatus(payload.error ?? "Unable to load students.");
     setLoading(false);
   }, []);
@@ -58,10 +61,10 @@ export default function RosterPage() {
     const rows = String(form.get("students") ?? "")
       .split("\n")
       .map((line) => {
-        const [rollNo, ...nameParts] = line.split(",").map((part) => part.trim());
-        return { rollNo, name: nameParts.join(", ").trim() };
+        const [rollNo, email, ...nameParts] = line.split(",").map((part) => part.trim());
+        return { rollNo, email, name: nameParts.join(", ").trim() };
       })
-      .filter((student) => student.rollNo && student.name);
+      .filter((student) => student.rollNo || student.name || student.email);
     const response = await fetch("/api/students", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -79,28 +82,20 @@ export default function RosterPage() {
       setStatus("Those roll numbers already exist in this class.");
       return;
     }
-    setIssuedAccounts(payload.students);
     setActiveClass(className.toUpperCase());
-    setStatus(`${payload.students.length} student account${payload.students.length === 1 ? "" : "s"} created.`);
+    setStatus(`${payload.students.length} student account${payload.students.length === 1 ? "" : "s"} created. Activation emails queued.`);
     formElement.reset();
     await loadStudents();
   }
 
-  async function resetPassword(student: Student) {
-    if (!window.confirm(`Reset the password for ${student.name}?`)) return;
+  async function resetPassword(student: Student, email?: string) {
+    if (!student.passwordSetupRequired && !window.confirm(`Sign ${student.name} out and email a password link?`)) return;
     const response = await fetch(`/api/students/${student.id}/reset`, {
-      method: "POST",
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }),
     });
-    const payload = await readJson<{
-      student?: Student;
-      error?: string;
-    }>(response);
-    if (!response.ok || !payload.student) {
-      setStatus(payload.error ?? "Unable to reset the password.");
-      return;
-    }
-    setIssuedAccounts([payload.student]);
-    setStatus(`A new login slip is ready for ${student.name}.`);
+    const payload = await readJson<{ error?: string }>(response);
+    if (!response.ok) { setStatus(payload.error ?? "Could not queue the email."); return; }
+    setStatus("Password email queued.");
     await loadStudents();
   }
 
@@ -114,7 +109,6 @@ export default function RosterPage() {
       return;
     }
     setStatus(`${student.name} was removed.`);
-    setIssuedAccounts([]);
     await loadStudents();
   }
 
@@ -125,9 +119,7 @@ export default function RosterPage() {
         <section className="teacherIntro">
           <h1>Class roster</h1>
           <p>
-            Paste your class once and every
-            student gets their own account with a roll number and password.
-            Print the login slips, hand them out, done.
+            Add students with an email address they or their guardian can access.
           </p>
         </section>
 
@@ -136,11 +128,11 @@ export default function RosterPage() {
           <form method="post" onSubmit={createAccounts}>
             <label htmlFor="class-name">Class name (e.g. 7B)</label>
             <input id="class-name" name="className" required />
-            <label htmlFor="student-lines">One student per line: roll number, name</label>
+            <label htmlFor="student-lines">One student per line: roll number, email, name</label>
             <textarea
               id="student-lines"
               name="students"
-              placeholder={"17, Aarav Sharma\n18, Diya Patel"}
+              placeholder={"17, guardian17@example.com, Aarav Sharma\n18, guardian18@example.com, Diya Patel"}
               required
               rows={5}
             />
@@ -149,34 +141,6 @@ export default function RosterPage() {
             </button>
           </form>
         </section>
-
-        {issuedAccounts.length ? (
-          <section className="teacherPanel loginSlips" aria-live="polite">
-            <div className="panelHeading">
-              <div>
-                <p className="teacherKicker">Ready to hand out</p>
-                <h2>Student login slips</h2>
-              </div>
-              <button className="teacherSecondary" onClick={() => window.print()} type="button">
-                <Printer aria-hidden="true" /> Print slips
-              </button>
-            </div>
-            <div className="slipGrid">
-              {issuedAccounts.map((student) => (
-                <article className="loginSlip" key={student.id}>
-                  <header><b>CyberShiksha</b><small>Student login</small></header>
-                  <span className="slipName">{student.name}</span>
-                  <dl>
-                    <div><dt>Class</dt><dd>{student.className}</dd></div>
-                    <div><dt>Roll</dt><dd>{student.rollNo}</dd></div>
-                    <div className="slipPassword"><dt>Password</dt><dd>{student.accessCode}</dd></div>
-                  </dl>
-                  <p>Sign in on the student login page: choose your school, then enter your class, roll number and password.</p>
-                </article>
-              ))}
-            </div>
-          </section>
-        ) : null}
 
         <section className="teacherPanel studentPanel">
           <div className="panelHeading">
@@ -227,13 +191,20 @@ export default function RosterPage() {
                     <tr key={student.id}>
                       <td>{student.className}</td>
                       <td>{student.rollNo}</td>
-                      <td>{student.name}</td>
+                      <td>{student.name}{student.delivery && <small> · Email: {student.delivery}</small>}</td>
                       <td>
                         <div className="tableActions">
                           <Link href={`/teach/lms/students/${student.id}`}>report</Link>
-                          <button onClick={() => resetPassword(student)} type="button">
-                            <RotateCcw aria-hidden="true" /> reset password
-                          </button>
+                          {student.hasContactEmail ? <button onClick={() => void resetPassword(student)} type="button">
+                            <RotateCcw aria-hidden="true" /> {student.passwordSetupRequired ? "Resend email" : "Reset password"}
+                          </button> : canAddContact && <details><summary>Add email</summary><form method="post" onSubmit={event => {
+                            event.preventDefault();
+                            const email = String(new FormData(event.currentTarget).get("email"));
+                            void resetPassword(student, email);
+                          }}>
+                            <label>Student or guardian email<input name="email" type="email" required /></label>
+                            <button>Send email</button>
+                          </form></details>}
                           <button className="danger" onClick={() => removeStudent(student)} type="button">
                             <Trash2 aria-hidden="true" /> remove
                           </button>
