@@ -606,6 +606,17 @@ export const individualCustomers = sqliteTable("individual_customers", {
   revision: integer("revision").notNull().default(0),
 });
 
+export const ownerAccounts = sqliteTable("owner_accounts", {
+  id: text("id").primaryKey(),
+  email: text("email").notNull().unique(),
+  passwordHash: text("password_hash"),
+  authenticator: text("authenticator"),
+  inviteHash: text("invite_hash").unique(),
+  inviteExpiresAt: integer("invite_expires_at"),
+  revokedAt: integer("revoked_at"),
+  createdAt: integer("created_at").notNull(),
+});
+
 export const ownerAuthSessions = sqliteTable("owner_auth_sessions", {
   tokenHash: text("token_hash").primaryKey(),
   credentialsId: text("credentials_id").notNull(),

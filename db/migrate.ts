@@ -10,6 +10,7 @@ import ownerAuthenticator from "../drizzle/0007_owner_authenticator.sql?raw";
 import schoolAccountActivation from "../drizzle/0008_school_account_activation.sql?raw";
 import schoolDeliveryStatus from "../drizzle/0009_school_delivery_status.sql?raw";
 import demoSchools from "../drizzle/0010_demo_schools.sql?raw";
+import ownerAccounts from "../drizzle/0011_owner_accounts.sql?raw";
 import { playableModules } from "../app/data/module-registry";
 import { defaultSchoolGrades, schoolSubjects } from "../app/lib/content-policy";
 
@@ -38,6 +39,7 @@ const MIGRATIONS: Array<{ tag: string; sql: string }> = [
   { tag: "0008_school_account_activation", sql: schoolAccountActivation },
   { tag: "0009_school_delivery_status", sql: schoolDeliveryStatus },
   { tag: "0010_demo_schools", sql: demoSchools },
+  { tag: "0011_owner_accounts", sql: ownerAccounts },
 ];
 
 let migrationPromise: Promise<void> | null = null;

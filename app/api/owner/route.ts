@@ -7,6 +7,7 @@ import { classes, individualCustomers, invites, ownerRequestReview, schoolAccess
 import { capacityError, licenseOpen } from "../../lib/access-state";
 import { defaultSchoolGrades } from "../../lib/content-policy";
 import { csvText } from "../../lib/csv";
+import { inviteOwner, ownerAccessList, revokeOwner } from "../../lib/owner-accounts";
 import { ownerIdentity, ownerRequestAllowed } from "../../lib/owner-auth";
 import { auditOwner, grant, id, ownerCatalog, ownerCustomer, ownerOverview, ownerSchool, profile, schoolGrant, storeGrant } from "../../lib/owner-data";
 import { hashSchoolAccountPassword } from "../../lib/password";
@@ -18,6 +19,8 @@ const email = z.email().max(254).transform(value => value.toLowerCase());
 const accountStatus = z.enum(["active", "suspended"]);
 const staffIdentity = { schoolId: id, name: z.string().trim().min(2).max(120), email, role: z.enum(["teacher", "school_admin"]) };
 const operation = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("owner.invite"), email }),
+  z.object({ action: z.literal("owner.revoke"), email }),
   z.object({ action: z.literal("school.create"), profile, demo: z.boolean().default(false), requestId: id.optional() }),
   z.object({ action: z.literal("school.delete"), schoolId: id, confirmedName: z.string().min(2).max(160) }),
   z.object({ action: z.literal("school.update"), schoolId: id, revision: z.number().int().nonnegative(), profile, configuration: schoolGrant }),
@@ -45,7 +48,8 @@ function problem(error: string, status: number) {
 }
 
 export async function GET(request: Request) {
-  if (!ownerRequestAllowed(request) || !await ownerIdentity(request.headers)) return problem("Owner sign-in required.", 403);
+  const owner = ownerRequestAllowed(request) ? await ownerIdentity(request.headers) : null;
+  if (!owner) return problem("Owner sign-in required.", 403);
   const search = new URL(request.url).searchParams;
   const school = search.get("school");
   const customer = search.get("customer");
@@ -55,7 +59,7 @@ export async function GET(request: Request) {
     const data = await (school ? ownerSchool(target.data) : ownerCustomer(target.data));
     return data ? Response.json(data) : problem("Account not found.", 404);
   }
-  return Response.json({ ...await ownerOverview(), catalog: ownerCatalog });
+  return Response.json({ ...await ownerOverview(), catalog: ownerCatalog, ownerAccess: owner.primary ? await ownerAccessList(owner.email) : null });
 }
 
 type Operation = z.infer<typeof operation>;
@@ -68,8 +72,14 @@ export async function POST(request: Request) {
   const parsed = await parseJson(request, operation);
   if (parsed.error) return parsed.error;
   await ensureMigrated();
+  const input = parsed.data;
+  const origin = new URL(request.url).origin;
   try {
-    return await runOperation(owner, parsed.data, new URL(request.url).origin);
+    if (input.action === "owner.invite" || input.action === "owner.revoke") {
+      if (!owner.primary) return problem("Only the primary owner can manage owner access.", 403);
+      return input.action === "owner.invite" ? await inviteOwner(owner.email, input.email, origin) : await revokeOwner(owner.email, input.email);
+    }
+    return await runOperation(owner.email, input, origin);
   } catch (error) {
     if (error instanceof AccountActivationError) return problem(error.message, error.status);
     const capacity = capacityError(error);
@@ -80,7 +90,7 @@ export async function POST(request: Request) {
   }
 }
 
-async function runOperation(owner: string, input: Operation, origin: string): Promise<Response> {
+async function runOperation(owner: string, input: Exclude<Operation, { action: "owner.invite" | "owner.revoke" }>, origin: string): Promise<Response> {
   const db = getDb();
   if (input.action === "school.create") {
     if (input.requestId) {

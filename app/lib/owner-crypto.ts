@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const cost = { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 };
@@ -54,4 +54,29 @@ export function matchingAuthenticatorStep(secret: string, code: string, now: num
   return [step, step - 1, step + 1].find(counter =>
     counter >= 0 && timingSafeEqual(Buffer.from(authenticatorCode(secret, counter)), Buffer.from(code)),
   );
+}
+
+export function enrollmentAuthenticator(token: string, key: Buffer) {
+  const seed = createHmac("sha256", key).update("cybershiksha:owner-enrollment:" + token).digest();
+  return Array.from(seed, byte => alphabet[byte & 31]).join("");
+}
+
+export function sealOwnerAuthenticator(secret: string, key: Buffer, accountId: string) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(Buffer.from(accountId));
+  const encrypted = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()]);
+  return [iv, encrypted, cipher.getAuthTag()].map(bytes => bytes.toString("base64url")).join(".");
+}
+
+export function openOwnerAuthenticator(value: string, key: Buffer, accountId: string) {
+  try {
+    const [iv, encrypted, tag] = value.split(".").map(part => Buffer.from(part, "base64url"));
+    const decipher = createDecipheriv("aes-256-gcm", key, iv, { authTagLength: 16 });
+    decipher.setAAD(Buffer.from(accountId));
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString("utf8");
+  } catch {
+    return null;
+  }
 }

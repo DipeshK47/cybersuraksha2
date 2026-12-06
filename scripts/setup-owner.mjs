@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -55,6 +56,9 @@ try {
     `CYBERSHIKSHA_OWNER_PASSWORD_HASH=${hash}`,
     `CYBERSHIKSHA_OWNER_AUTHENTICATOR_SECRET=${secret}`,
   ];
+  if (!/^(?:export\s+)?CYBERSHIKSHA_OWNER_STORAGE_SECRET=/m.test(existing)) {
+    variables.push(`CYBERSHIKSHA_OWNER_STORAGE_SECRET=${randomBytes(32).toString("hex")}`);
+  }
   const directory = await mkdtemp(join(dirname(path), ".owner-setup-"));
   try {
     const temporary = join(directory, "credentials");

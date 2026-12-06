@@ -58,7 +58,7 @@ const localBindingConfig = {
 export default defineConfig(async ({ command, mode }) => {
   const ownerVars = command === "serve" && mode === "development"
     ? loadEnv(mode, process.cwd(), ["CYBERSHIKSHA_OWNER_ENABLED", "CYBERSHIKSHA_OWNER_EMAIL",
-      "CYBERSHIKSHA_OWNER_PASSWORD_HASH", "CYBERSHIKSHA_OWNER_AUTHENTICATOR_SECRET",
+      "CYBERSHIKSHA_OWNER_PASSWORD_HASH", "CYBERSHIKSHA_OWNER_AUTHENTICATOR_SECRET", "CYBERSHIKSHA_OWNER_STORAGE_SECRET",
       "CYBERSHIKSHA_ACTIVATION_ORIGIN", "CYBERSHIKSHA_ACTIVATION_FROM", "CYBERSHIKSHA_ACTIVATION_SECRET"])
     : {};
   // Keep Wrangler and Miniflare state project-local. These are non-secret tool

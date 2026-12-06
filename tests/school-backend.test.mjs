@@ -360,6 +360,7 @@ test('owner grants, capacity, lifecycle, and individual learner accounts', async
      ...activationBindings,
      CYBERSHIKSHA_OWNER_ENABLED: '1', CYBERSHIKSHA_OWNER_EMAIL: email,
      CYBERSHIKSHA_OWNER_PASSWORD_HASH: passwordHash, CYBERSHIKSHA_OWNER_AUTHENTICATOR_SECRET: authenticator,
+     CYBERSHIKSHA_OWNER_STORAGE_SECRET: 'e3'.repeat(32),
    }, d1Databases: ['DB'],
  }));
  const request = (path, { method = 'GET', body, cookie, headers } = {}) =>
@@ -410,6 +411,50 @@ test('owner grants, capacity, lifecycle, and individual learner accounts', async
    await expect('/api/owner/auth', 401, authenticate({ action: 'verify', code }, challenge));
    const action = (body, status = 200) => expect('/api/owner', status, { method: 'POST', cookie: owner, body }).then(result => result.data);
    const verifyOwner = path => expect(path, 200, { cookie: owner }).then(result => result.data);
+
+   const secondEmail = 'second-owner@example.test';
+   const secondPassword = 'Second Owner Test Only! 2026';
+   const inviteOwner = { action: 'owner.invite', email: secondEmail };
+   const tokenFrom = ({ acceptUrl }) => new URLSearchParams(new URL(acceptUrl).hash.slice(1)).get('token');
+   await action({ ...inviteOwner, email }, 409);
+   const replacedToken = tokenFrom(await action(inviteOwner));
+   const token = tokenFrom(await action(inviteOwner));
+   await expect('/api/owner/auth', 400, authenticate({ action: 'setup-start', token: replacedToken }));
+   const setup = (await expect('/api/owner/auth', 200, authenticate({ action: 'setup-start', token }))).data;
+   assert.equal(setup.email, secondEmail);
+   assert.match(setup.secret, /^[A-Z2-7]{32}$/);
+   const setupTime = Math.floor(Date.now() / 30_000);
+   const setupCodes = [setupTime - 1, setupTime, setupTime + 1].map(step => authenticatorCode(setup.secret, step));
+   const badCode = ['000000', '000001', '000002', '000003'].find(value => !setupCodes.includes(value));
+   const finishSetup = { action: 'setup-finish', token, password: secondPassword };
+   await expect('/api/owner/auth', 422, authenticate({ ...finishSetup, code: badCode }));
+   const invitedOwner = session((await expect('/api/owner/auth', 200, authenticate({ ...finishSetup, code: setupCodes[1] }))).response);
+   await expect('/api/owner/auth', 400, authenticate({ ...finishSetup, code: setupCodes[1] }));
+   await expect('/api/owner/auth', 400, authenticate({ action: 'setup-start', token }));
+   const ownerView = (await expect('/api/owner', 200, { cookie: invitedOwner })).data;
+   assert.equal(ownerView.ownerAccess, null);
+   await expect('/api/owner', 403, authenticate({ ...inviteOwner, email: 'unauthorized-owner@example.test' }, invitedOwner));
+   await expect('/api/owner', 403, authenticate({ action: 'owner.revoke', email }, invitedOwner));
+   await action(inviteOwner, 409);
+   const accounts = (await verifyOwner('/api/owner')).ownerAccess.accounts;
+   assert.equal(accounts.find(account => account.email === secondEmail).active, true);
+   const stored = await legacy.prepare('SELECT * FROM owner_accounts WHERE email = ?').bind(secondEmail).first();
+   assert.equal(stored.invite_hash, null);
+   assert.notEqual(stored.authenticator, setup.secret);
+   assert.notEqual(stored.password_hash, secondPassword);
+   assert.ok(!JSON.stringify(accounts).includes(stored.authenticator));
+
+   const delegateLogin = { action: 'sign-in', email: secondEmail, password: secondPassword };
+   const delegateChallenge = session((await expect('/api/owner/auth', 200, authenticate(delegateLogin))).response);
+   await expect('/api/owner', 403, { cookie: delegateChallenge });
+   await expect('/api/owner/auth', 422, authenticate({ action: 'verify', code: setupCodes[1] }, delegateChallenge));
+   const verifiedOwner = session((await expect('/api/owner/auth', 200, authenticate({ action: 'verify', code: setupCodes[2] }, delegateChallenge))).response);
+   await expect('/api/owner', 200, { cookie: verifiedOwner });
+   await action({ action: 'owner.revoke', email: secondEmail });
+   await expect('/api/owner', 403, { cookie: invitedOwner });
+   await expect('/api/owner', 403, { cookie: verifiedOwner });
+   await expect('/api/owner/auth', 401, authenticate(delegateLogin));
+   await action({ action: 'owner.revoke', email }, 409);
 
    assert.equal((await verifyOwner('/api/owner?school=92')).demo, true);
    await action({ action: 'school.delete', schoolId: 92, confirmedName: 'Sample' });

@@ -1,22 +1,24 @@
 "use client";
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { ArrowLeft, ArrowUpRight, BookOpen, Building2, ClipboardList, History, LayoutDashboard, LogOut, UserRound } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, BookOpen, Building2, ClipboardList, History, LayoutDashboard, LogOut, ShieldCheck, UserRound } from "lucide-react";
 import type { GrantInput, Profile, SchoolGrantInput, ownerCatalog, ownerCustomer, ownerOverview, ownerSchool } from "../lib/owner-data";
+import type { ownerAccessList } from "../lib/owner-accounts";
 import { postJson, readJson } from "../lib/read-json";
 import { BrandLogo } from "../components/BrandLogo";
 import styles from "./owner.module.css";
 
-type Overview = Awaited<ReturnType<typeof ownerOverview>> & { catalog: typeof ownerCatalog };
+type Overview = Awaited<ReturnType<typeof ownerOverview>> & { catalog: typeof ownerCatalog; ownerAccess: Awaited<ReturnType<typeof ownerAccessList>> | null };
 type School = NonNullable<Awaited<ReturnType<typeof ownerSchool>>>;
 type Customer = NonNullable<Awaited<ReturnType<typeof ownerCustomer>>>;
-type Area = "Overview" | "Schools" | "Customers" | "Requests" | "History";
+type Area = "Overview" | "Schools" | "Customers" | "Requests" | "History" | "Owners";
 type Result = { id?: number; acceptUrl?: string; activation?: string; skipped?: number; students?: unknown[]; error?: string };
 type Submit = (data: Record<string, unknown>) => Promise<Result | null>;
 
 const menu = [
   { name: "Overview", icon: LayoutDashboard }, { name: "Schools", icon: Building2 },
   { name: "Customers", icon: UserRound }, { name: "Requests", icon: ClipboardList }, { name: "History", icon: History },
+  { name: "Owners", icon: ShieldCheck },
 ] as const;
 
 const showDate = (value: number | null) => value === null ? "Open-ended" : new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(value);
@@ -87,6 +89,7 @@ export function OwnerDashboard() {
     try {
       const result = await api<Result>("", input);
       if (result.acceptUrl) setOneTime(result);
+      else if (input.action === "owner.revoke") setOneTime(null);
       if (input.action === "school.delete") {
         navigate("Schools");
         setOverview(await api<Overview>());
@@ -95,6 +98,8 @@ export function OwnerDashboard() {
       }
       await refresh();
       if (result.students) setNotice(`${result.students.length} students added${result.skipped ? ` · ${result.skipped} existing rows skipped` : ""}.`);
+      else if (input.action === "owner.invite") setNotice("Owner setup link created.");
+      else if (input.action === "owner.revoke") setNotice("Owner access removed.");
       else if (input.action === "teacher.demo.create") setNotice("Demo staff account created.");
       else if (input.action === "teacher.invite") setNotice("Staff account created.");
       else setNotice(result.activation === "queued" ? "Password email requested." : "Changes saved.");
@@ -133,7 +138,7 @@ export function OwnerDashboard() {
     <aside className={styles.sidebar}>
       <div className={styles.wordmark}><BrandLogo /></div>
       <nav aria-label="Owner workspace">
-        {menu.map(({ name, icon: Icon }) => <button key={name} type="button" aria-current={area === name ? "page" : undefined} onClick={() => navigate(name)}><Icon size={18} /><span>{name}</span></button>)}
+        {menu.filter(item => item.name !== "Owners" || overview?.ownerAccess).map(({ name, icon: Icon }) => <button key={name} type="button" aria-current={area === name ? "page" : undefined} onClick={() => navigate(name)}><Icon size={18} /><span>{name}</span></button>)}
       </nav>
       <button type="button" className={styles.signOut} onClick={() => void signOut()} disabled={busy}><LogOut size={17} /> Sign out</button>
     </aside>
@@ -154,6 +159,7 @@ export function OwnerDashboard() {
       {notice && <p className={styles.notice} role="status">{notice}</p>}
       {oneTime && <section className={styles.panel} aria-label="One-time credentials">
         <div className={styles.panelTitle}><h2>One-time link</h2><button type="button" onClick={() => setOneTime(null)}>Dismiss</button></div>
+        {area === "Owners" && <p>Share this link privately with the invited owner. It expires after 24 hours.</p>}
         {oneTime.acceptUrl && <><input readOnly value={oneTime.acceptUrl} aria-label="One-time activation link" onFocus={event => event.currentTarget.select()} /><button type="button" onClick={() => void navigator.clipboard.writeText(oneTime.acceptUrl!).then(() => setNotice("Link copied.")).catch(() => setError("Select the link and copy it manually."))}>Copy link</button></>}
       </section>}
       {!overview && !error && <p role="status">Loading…</p>}
@@ -206,12 +212,44 @@ export function OwnerDashboard() {
         {overview.requests.filter(row => match(query, row.request.schoolName, row.request.contactEmail) && (status !== "pending" || (!row.schoolId && row.review?.status !== "declined"))).map(row => <RequestItem key={row.request.id + (row.review?.status ?? "")} row={row} busy={busy} submit={submit} done={goSchool} />)}
         {!overview.requests.some(row => match(query, row.request.schoolName, row.request.contactEmail) && (status !== "pending" || (!row.schoolId && row.review?.status !== "declined"))) && <p>No matching requests.</p>}
       </section>}
+      {overview?.ownerAccess && area === "Owners" && <OwnerAccess access={overview.ownerAccess} now={now} busy={busy} submit={submit} />}
       {overview && area === "History" && <section className={styles.panel}><HistoryTable rows={overview.history} /></section>}
       {overview && school && <SchoolDetail key={school.id} school={school} overview={overview} busy={busy} submit={submit} onExport={() => void exportRoster(school.id)} />}
       {overview && customer && <CustomerDetail key={`${customer.id}:${customer.revision}`} customer={customer} catalog={overview.catalog} busy={busy} submit={submit} />}
       {selected !== null && !school && !customer && !error && <p role="status">Loading account…</p>}
     </main>
   </div>;
+}
+
+function OwnerAccess({ access, now, busy, submit }: {
+  access: NonNullable<Overview["ownerAccess"]>; now: number; busy: boolean; submit: Submit;
+}) {
+  return <section className={styles.panel}>
+    <form method="post" className={styles.formRow} onSubmit={async event => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const email = String(new FormData(form).get("email"));
+      if (await submit({ action: "owner.invite", email })) form.reset();
+    }}>
+      <label>Owner email<input name="email" type="email" required maxLength={254} /></label>
+      <button className={styles.primary} disabled={busy}>Create setup link</button>
+    </form>
+    <Table titles={["Email", "Status", "Actions"]}>
+      <tr><td>{access.primaryEmail}</td><td>Primary owner</td><td /></tr>
+      {access.accounts.map(account => {
+        const status = account.revokedAt ? "revoked" : account.active ? "active" : (account.inviteExpiresAt ?? 0) > now ? "pending" : "expired";
+        return <tr key={account.email}>
+          <td>{account.email}</td><td><Status value={status} /></td>
+          <td><div className={styles.actions}>
+            {!account.active && <button type="button" disabled={busy} onClick={() => void submit({ action: "owner.invite", email: account.email })}>New setup link</button>}
+            {!account.revokedAt && <button type="button" disabled={busy} onClick={() => {
+              if (window.confirm(`Remove owner access for ${account.email}?`)) void submit({ action: "owner.revoke", email: account.email });
+            }}>Remove access</button>}
+          </div></td>
+        </tr>;
+      })}
+    </Table>
+  </section>;
 }
 
 function Filters({ query, setQuery, status, setStatus }: { query: string; setQuery: (value: string) => void; status: string; setStatus: (value: string) => void }) {
