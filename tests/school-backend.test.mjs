@@ -438,6 +438,7 @@ test('owner grants, capacity, lifecycle, and individual learner accounts', async
    await action(inviteOwner, 409);
    const accounts = (await verifyOwner('/api/owner')).ownerAccess.accounts;
    assert.equal(accounts.find(account => account.email === secondEmail).active, true);
+   assert.equal(accounts.find(account => account.email === secondEmail).canManageOwners, false);
    const stored = await legacy.prepare('SELECT * FROM owner_accounts WHERE email = ?').bind(secondEmail).first();
    assert.equal(stored.invite_hash, null);
    assert.notEqual(stored.authenticator, setup.secret);
@@ -450,6 +451,27 @@ test('owner grants, capacity, lifecycle, and individual learner accounts', async
    await expect('/api/owner/auth', 422, authenticate({ action: 'verify', code: setupCodes[1] }, delegateChallenge));
    const verifiedOwner = session((await expect('/api/owner/auth', 200, authenticate({ action: 'verify', code: setupCodes[2] }, delegateChallenge))).response);
    await expect('/api/owner', 200, { cookie: verifiedOwner });
+   await legacy.prepare('UPDATE owner_accounts SET can_manage_owners = 1 WHERE email = ?').bind(secondEmail).run();
+   const promotedView = (await expect('/api/owner', 200, { cookie: verifiedOwner })).data;
+   assert.equal(promotedView.ownerAccess.signedInEmail, secondEmail);
+   assert.equal(promotedView.ownerAccess.primaryEmail, email);
+
+   const promotedAction = async (body, status = 200) =>
+     (await expect('/api/owner', status, authenticate(body, verifiedOwner))).data;
+   const thirdEmail = 'third-owner@example.test';
+   const firstThirdToken = tokenFrom(await promotedAction({ action: 'owner.invite', email: thirdEmail, canManageOwners: true }));
+   const replacementThirdToken = tokenFrom(await promotedAction({ action: 'owner.invite', email: thirdEmail }));
+   const latestOwners = (await expect('/api/owner', 200, { cookie: verifiedOwner })).data.ownerAccess;
+   assert.equal(latestOwners.accounts.find(account => account.email === thirdEmail).canManageOwners, true);
+   await expect('/api/owner/auth', 400, authenticate({ action: 'setup-start', token: firstThirdToken }));
+   await expect('/api/owner/auth', 200, authenticate({ action: 'setup-start', token: replacementThirdToken }));
+   await promotedAction({ action: 'owner.revoke', email }, 409);
+   await promotedAction({ action: 'owner.revoke', email: secondEmail }, 409);
+   await promotedAction({ action: 'owner.revoke', email: thirdEmail });
+   await expect('/api/owner/auth', 400, authenticate({ action: 'setup-start', token: replacementThirdToken }));
+   const history = (await verifyOwner('/api/owner')).history;
+   assert.ok(history.some(entry => entry.action === 'owner.revoke' && entry.owner === secondEmail && entry.target === thirdEmail));
+
    await action({ action: 'owner.revoke', email: secondEmail });
    await expect('/api/owner', 403, { cookie: invitedOwner });
    await expect('/api/owner', 403, { cookie: verifiedOwner });

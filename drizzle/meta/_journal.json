@@ -85,6 +85,13 @@
       "when": 1796594691542,
       "tag": "0011_owner_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796595390658,
+      "tag": "0012_owner_management_permission",
+      "breakpoints": true
     }
   ]
 }

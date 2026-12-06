@@ -1,0 +1,1 @@
+ALTER TABLE `owner_accounts` ADD `can_manage_owners` integer DEFAULT false NOT NULL;

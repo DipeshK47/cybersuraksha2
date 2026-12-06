@@ -609,6 +609,7 @@ export const individualCustomers = sqliteTable("individual_customers", {
 export const ownerAccounts = sqliteTable("owner_accounts", {
   id: text("id").primaryKey(),
   email: text("email").notNull().unique(),
+  canManageOwners: integer("can_manage_owners", { mode: "boolean" }).notNull().default(false),
   passwordHash: text("password_hash"),
   authenticator: text("authenticator"),
   inviteHash: text("invite_hash").unique(),

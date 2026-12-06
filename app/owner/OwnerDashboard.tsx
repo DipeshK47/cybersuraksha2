@@ -228,21 +228,22 @@ function OwnerAccess({ access, now, busy, submit }: {
     <form method="post" className={styles.formRow} onSubmit={async event => {
       event.preventDefault();
       const form = event.currentTarget;
-      const email = String(new FormData(form).get("email"));
-      if (await submit({ action: "owner.invite", email })) form.reset();
+      const data = new FormData(form);
+      if (await submit({ action: "owner.invite", email: data.get("email"), canManageOwners: data.has("canManageOwners") })) form.reset();
     }}>
       <label>Owner email<input name="email" type="email" required maxLength={254} /></label>
+      <label className={styles.check}><input type="checkbox" name="canManageOwners" />Can manage owners</label>
       <button className={styles.primary} disabled={busy}>Create setup link</button>
     </form>
-    <Table titles={["Email", "Status", "Actions"]}>
-      <tr><td>{access.primaryEmail}</td><td>Primary owner</td><td /></tr>
+    <Table titles={["Email", "Status", "Can manage owners", "Actions"]}>
+      <tr><td>{access.primaryEmail}</td><td>Primary owner</td><td>Yes</td><td /></tr>
       {access.accounts.map(account => {
         const status = account.revokedAt ? "revoked" : account.active ? "active" : (account.inviteExpiresAt ?? 0) > now ? "pending" : "expired";
         return <tr key={account.email}>
-          <td>{account.email}</td><td><Status value={status} /></td>
+          <td>{account.email}</td><td><Status value={status} /></td><td>{account.canManageOwners ? "Yes" : "No"}</td>
           <td><div className={styles.actions}>
             {!account.active && <button type="button" disabled={busy} onClick={() => void submit({ action: "owner.invite", email: account.email })}>New setup link</button>}
-            {!account.revokedAt && <button type="button" disabled={busy} onClick={() => {
+            {!account.revokedAt && account.email !== access.signedInEmail && <button type="button" disabled={busy} onClick={() => {
               if (window.confirm(`Remove owner access for ${account.email}?`)) void submit({ action: "owner.revoke", email: account.email });
             }}>Remove access</button>}
           </div></td>

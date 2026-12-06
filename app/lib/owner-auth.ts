@@ -58,11 +58,15 @@ export async function ownerIdentity(headers: Headers) {
     gt(ownerAuthSessions.expiresAt, Date.now()),
   ));
   if (!session) return null;
-  if (session.credentialsId === await credentialKey(primary)) return { email: primary.email, primary: true };
+  if (session.credentialsId === await credentialKey(primary)) {
+    return { email: primary.email, primaryEmail: primary.email, accountId: null, canManageOwners: true };
+  }
   if (!ownerStorageKey()) return null;
-  const [account] = await db.select({ email: ownerAccounts.email }).from(ownerAccounts)
+  const [account] = await db.select({ email: ownerAccounts.email, canManageOwners: ownerAccounts.canManageOwners }).from(ownerAccounts)
     .where(and(eq(ownerAccounts.id, session.credentialsId), activeAccount));
-  return account && account.email !== primary.email ? { email: account.email, primary: false } : null;
+  return account && account.email !== primary.email
+    ? { ...account, primaryEmail: primary.email, accountId: session.credentialsId }
+    : null;
 }
 
 async function attempt(bucket: string, limit: number, now: number) {

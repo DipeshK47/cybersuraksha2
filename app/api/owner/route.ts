@@ -19,7 +19,7 @@ const email = z.email().max(254).transform(value => value.toLowerCase());
 const accountStatus = z.enum(["active", "suspended"]);
 const staffIdentity = { schoolId: id, name: z.string().trim().min(2).max(120), email, role: z.enum(["teacher", "school_admin"]) };
 const operation = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("owner.invite"), email }),
+  z.object({ action: z.literal("owner.invite"), email, canManageOwners: z.boolean().optional() }),
   z.object({ action: z.literal("owner.revoke"), email }),
   z.object({ action: z.literal("school.create"), profile, demo: z.boolean().default(false), requestId: id.optional() }),
   z.object({ action: z.literal("school.delete"), schoolId: id, confirmedName: z.string().min(2).max(160) }),
@@ -59,7 +59,7 @@ export async function GET(request: Request) {
     const data = await (school ? ownerSchool(target.data) : ownerCustomer(target.data));
     return data ? Response.json(data) : problem("Account not found.", 404);
   }
-  return Response.json({ ...await ownerOverview(), catalog: ownerCatalog, ownerAccess: owner.primary ? await ownerAccessList(owner.email) : null });
+  return Response.json({ ...await ownerOverview(), catalog: ownerCatalog, ownerAccess: owner.canManageOwners ? await ownerAccessList(owner) : null });
 }
 
 type Operation = z.infer<typeof operation>;
@@ -76,8 +76,10 @@ export async function POST(request: Request) {
   const origin = new URL(request.url).origin;
   try {
     if (input.action === "owner.invite" || input.action === "owner.revoke") {
-      if (!owner.primary) return problem("Only the primary owner can manage owner access.", 403);
-      return input.action === "owner.invite" ? await inviteOwner(owner.email, input.email, origin) : await revokeOwner(owner.email, input.email);
+      if (!owner.canManageOwners) return problem("Your account doesn’t have permission to manage owners.", 403);
+      return input.action === "owner.invite"
+        ? await inviteOwner(owner, input.email, origin, input.canManageOwners)
+        : await revokeOwner(owner, input.email);
     }
     return await runOperation(owner.email, input, origin);
   } catch (error) {
